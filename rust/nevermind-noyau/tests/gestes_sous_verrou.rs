@@ -86,7 +86,6 @@ const APPELS: &[&str] = &[
     "pc.forcer(",
     "supprimer_menaces(",
     "desactiver_tache(",
-    "passer_public(",
     // sauvegarde.json et l'état d'origine des services et de l'alimentation
     "sauvegarde_ecrire(",
     "sauvegarde_effacer(",
@@ -193,8 +192,6 @@ const PRIMITIVES: &[(&str, &str)] = &[
     ("nevermind-pc/src/windows/mod.rs", "reg_utilisateur_effacer_cle"),
     ("nevermind-pc/src/windows/mod.rs", "ecran_frequence"),
     ("nevermind-pc/src/windows/mod.rs", "souris"),
-    ("nevermind-reseau/src/windows/mod.rs", "passer_public"),
-    ("nevermind-reseau/src/windows/reseau.rs", "passer_public"),
 ];
 
 // -----------------------------------------------------------------------------------------------------------------

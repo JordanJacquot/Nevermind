@@ -196,8 +196,30 @@
   const signaler = (texte) => { try { webview?.postMessage({ type: 'erreur', texte: String(texte).slice(0, 300) }); } catch (e) {} };
   addEventListener('error', (e) => signaler(`${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`));
   addEventListener('unhandledrejection', (e) => signaler(e.reason?.message || e.reason));
+  // L'appui en cours (souris, doigt, stylet). Un clic n'est compté qu'au relâchement, sur l'élément appuyé : si
+  // l'écran est redessiné entre l'appui et le relâchement, cet élément n'existe plus et le clic est perdu. Tant qu'un
+  // appui dure, ce qui vient de l'appli (un état, un ordre) attend donc son tour, dans l'ordre d'arrivée, et passe
+  // juste après le relâchement (APRES_APPUI plus tard : le clic est alors déjà compté). Délai de garde : si le
+  // relâchement n'arrive pas (souris relâchée hors de la fenêtre, barre de défilement tenue), tout passe quand même
+  // GARDE_APPUI après l'appui, et l'écran n'attend plus jusqu'à l'appui suivant.
+  const GARDE_APPUI = 1000, APRES_APPUI = 40;
+  let appui = false, minuterieAppui = 0;
+  const enRetard = [];
+  const plusTard = (f) => { if (!appui) return false; enRetard.push(f); return true; };
+  function finAppui() {
+    clearTimeout(minuterieAppui); minuterieAppui = 0;
+    if (!appui) return;
+    appui = false;
+    for (const f of enRetard.splice(0)) { try { f(); } catch (e) { signaler(e?.message || e); } }
+  }
+  const relache = () => { if (!appui) return; clearTimeout(minuterieAppui); minuterieAppui = setTimeout(finAppui, APRES_APPUI); };
+  addEventListener('pointerdown', (e) => { if (e.button > 0) return; appui = true; clearTimeout(minuterieAppui); minuterieAppui = setTimeout(finAppui, GARDE_APPUI); }, true);
+  addEventListener('pointerup', relache, true); addEventListener('pointercancel', relache, true); addEventListener('blur', relache);
   webview?.addEventListener('message', (e) => {
     const d = e.data; if (!d || typeof d !== 'object') return;
+    if (!plusTard(() => recevoir(d))) recevoir(d);
+  });
+  function recevoir(d) {
     if (d.kit === 'message') kit.message(d.texte, d.bravo);
     else if (d.kit === 'aller') kit.aller(d.ecran);
     else if (d.kit === 'pause') kit.pause();
@@ -206,7 +228,7 @@
     else if (d.kit === 'occupe') kit.occupe(d.texte);
     else if (d.kit === 'question') kit.question(d);
     else if (!d.kit) kit.etat(d);
-  });
+  }
 
   // ---------------------------------------------------------------- l'état
   const ecran = document.getElementById('ecran'), haut = document.getElementById('haut');
@@ -705,7 +727,12 @@
   ecran.addEventListener('focusout', (e) => {
     const el = e.target;
     if (el.dataset?.champ && !el.dataset.direct && el.value !== el.defaultValue) { el.defaultValue = el.value; action(el.dataset.champ, el.value); }
-    if (enAttente && el.tagName === 'INPUT') setTimeout(() => { if (document.activeElement?.tagName !== 'INPUT') { enAttente = false; dessiner(false); } });
+    // (le champ quitté : l'état qui attendait est dessiné ; quitté par un clic sur un bouton, seulement après le
+    // relâchement, sinon ce bouton serait remplacé sous la souris et le clic perdu)
+    if (enAttente && el.tagName === 'INPUT') setTimeout(() => {
+      const rattraper = () => { if (!enAttente || document.activeElement?.tagName === 'INPUT') return; enAttente = false; dessiner(false); };
+      if (!plusTard(rattraper)) rattraper();
+    });
   });
   // Une recherche part pendant qu'on tape (un court instant après la dernière touche)
   let tape = 0;
@@ -768,6 +795,8 @@
   const kit = window.kit = {
     surMessage: null,
     etat(nouveau) {
+      // (pendant un appui, l'état attend le relâchement : voir « L'appui en cours »)
+      if (plusTard(() => kit.etat(nouveau))) return;
       normaliser(nouveau);
       const avantTheme = E.theme;
       E = { ...E, ...nouveau };

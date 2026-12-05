@@ -235,13 +235,14 @@ impl Pc for FauxPc {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Toutes les demandes de l'Aide (aide.journal à part : elle est traitée par le canal, pas par la liste)
-const TOUTES_LES_DEMANDES: [&str; 31] = [
+const TOUTES_LES_DEMANDES: [&str; 32] = [
     "aide.bonjour",
     "reg.ecrire",
     "reg.effacer",
     "service.regler",
     "dns.regler",
     "carte.relancer",
+    "reseau.public",
     "pare-feu.bloquer",
     "pare-feu.debloquer",
     "origines.oublier",
@@ -578,4 +579,23 @@ fn tous_les_fichiers_sont_lus() {
     }
     // (le SID de la tâche, utilisé par plusieurs fichiers, a bien la forme attendue)
     assert!(sid::sid_utilisateur("S-1-5-21-1111111111-2222222222-3333333333-1001"));
+}
+
+/// Audit du 28/11 : jamais la priorité d'un antivirus inscrit au Centre de sécurité, même absent de la liste des
+/// programmes connus ; un autre programme garde la sienne
+#[test]
+fn pas_de_priorite_pour_un_antivirus_inscrit() {
+    let pc = FauxPc::new();
+    let demande = |exe: &str| {
+        let p = serde_json::json!({
+            "Cle": format!(r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}\PerfOptions"),
+            "Nom": "CpuPriorityClass",
+            "Valeur": 5,
+            "Type": "DWord"
+        });
+        demandes::verifier("reg.ecrire", &p, &pc)
+    };
+    let r = demande("avtest.exe");
+    assert_eq!(r.err().as_deref(), Some("Demande refusée : avtest.exe est un programme de ton antivirus."));
+    assert!(demande("jeu.exe").is_ok());
 }

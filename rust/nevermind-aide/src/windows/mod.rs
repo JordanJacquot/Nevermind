@@ -395,6 +395,16 @@ impl Systeme for Windows {
         reseau::relancer(index)
     }
 
+    fn reseau_public(&self, index: i32) -> Result<(), String> {
+        let _com = com::Com::pret();
+        // (MSFT_NetConnectionProfile, ce que change Set-NetConnectionProfile ; NetworkCategory 0 : Public)
+        let wql = format!("SELECT * FROM MSFT_NetConnectionProfile WHERE InterfaceIndex = {index}");
+        if !com::changer_entier("root\\StandardCimv2", &wql, "NetworkCategory", 0)? {
+            return Err("cette carte n'est reliée à aucun réseau".into());
+        }
+        Ok(())
+    }
+
     fn pare_feu_regles(&self) -> Result<Vec<String>, String> {
         let _com = com::Com::pret();
         pare_feu::noms()

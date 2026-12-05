@@ -192,6 +192,8 @@ pub trait Systeme: Pc + Send + Sync + 'static {
     /// Relance la carte réseau de ce numéro (éteinte puis rallumée, comme Restart-NetAdapter), et attend que Windows
     /// l'ait fait
     fn carte_relancer(&self, index: i32) -> Result<(), String>;
+    /// Passe le réseau de la carte de ce numéro en « Public » (comme Set-NetConnectionProfile)
+    fn reseau_public(&self, index: i32) -> Result<(), String>;
     /// Les noms de toutes les règles du pare-feu
     fn pare_feu_regles(&self) -> Result<Vec<String>, String>;
     fn pare_feu_ajouter(&self, nom: &str, programme: &str, service: Option<&str>, entrant: bool) -> Result<(), String>;

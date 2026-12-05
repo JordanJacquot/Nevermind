@@ -308,3 +308,108 @@ fn le_mode_jeu_ferme_les_applis_en_fond() {
     assert!(ctx.prendre_geste("Essai", "Essai").is_ok(), "le verrou des gestes n'est pas rendu");
     assert_eq!(ctx.aide_demandes_relevees(), Vec::<String>::new(), "aucune demande de Windows au lancement d'un jeu");
 }
+
+/// Audit du 28/11 : un jeu, puis BF6 lancé 6 s après sa fin, et la mesure de BF6 était refusée (la veille, coupée par
+/// la mesure du premier jeu, n'était redemandée qu'au passage suivant). Elle est redemandée dans le passage même qui
+/// voit la fin de la partie.
+#[test]
+fn la_veille_repart_des_la_fin_d_une_partie() {
+    use nevermind_perf::systeme::Partage;
+    use std::sync::{Arc, Mutex};
+    let ctx = contexte("veille-fin").partage();
+    let demandes: Arc<Mutex<Vec<String>>> = Arc::default();
+    let d2 = Arc::clone(&demandes);
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        d2.lock().unwrap().push(a.to_string());
+        Ok(if a == "fps.demarrer" {
+            json!("nouvelle")
+        } else if a == "fps.lire" {
+            json!("")
+        } else {
+            json!("ok")
+        })
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let jeu = Programme { pid: 4242, nom: "RocketLeague".into(), ..Default::default() };
+    let partage = Arc::new(Mutex::new(Partage { progs: vec![jeu], premier_plan: 0 }));
+    let mut s = pc();
+    s.partage = Some(Arc::clone(&partage));
+    s.chemins.insert(4242, r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe".into());
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "Rocket League", "exes": [r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe"], "source": "Epic" }]), &mut e);
+    faire(&mut b, &ctx, true, 6.0, &mut e);
+    assert!(demandes.lock().unwrap().iter().any(|a| a == "fps.demarrer"), "la mesure doit avoir commencé");
+    // Le jeu se ferme : juste après le passage qui voit la fin, la veille est redemandée
+    partage.lock().unwrap().progs.clear();
+    demandes.lock().unwrap().clear();
+    let journal = || std::fs::read_to_string(ctx.donnees.join("journal.txt")).unwrap_or_default();
+    let mut tics = 0;
+    while !journal().contains("fin de Rocket League") {
+        let d = b.tic(&ctx, true, &mut e).map(|d| d.as_secs_f64()).unwrap_or(1.0);
+        b.horloge = Some(b.horloge.unwrap_or(0.0) + d);
+        tics += 1;
+        assert!(tics < 100, "la fin de la partie n'est pas vue");
+    }
+    // (au passage suivant, 1 s plus tard : avant, 5 s)
+    faire(&mut b, &ctx, true, 2.0, &mut e);
+    let vues = demandes.lock().unwrap().clone();
+    assert!(vues.iter().any(|a| a == "fps.veiller"), "veille pas redemandée juste après la partie : {vues:?}");
+}
+
+/// Audit du 28/11 : un seul refus (« accès refusé ») marquait un jeu pour toujours. Il en faut deux de suite, sur deux
+/// parties.
+#[test]
+fn un_jeu_n_est_guette_qu_apres_deux_refus() {
+    use nevermind_perf::systeme::Partage;
+    use std::sync::{Arc, Mutex};
+    let ctx = contexte("deux-refus").partage();
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        Ok(match a {
+            "fps.demarrer" => json!("nouvelle"),
+            "fps.lire" => json!("#ERR Access denied.\n"),
+            _ => json!("ok"),
+        })
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let jeu = Programme { pid: 4242, nom: "RocketLeague".into(), ..Default::default() };
+    let partage = Arc::new(Mutex::new(Partage { progs: vec![], premier_plan: 4242 }));
+    let mut s = pc();
+    s.partage = Some(Arc::clone(&partage));
+    s.chemins.insert(4242, r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe".into());
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "Rocket League", "exes": [r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe"], "source": "Epic" }]), &mut e);
+    let veille = || nevermind_perf::pages::liste(ctx.reglage("FpsVeille").as_ref());
+    // Première partie refusée : pas encore guetté
+    partage.lock().unwrap().progs = vec![jeu.clone()];
+    faire(&mut b, &ctx, true, 12.0, &mut e);
+    let j = std::fs::read_to_string(ctx.donnees.join("journal.txt")).unwrap_or_default();
+    assert!(j.contains("bloquée par l'anti-triche de Rocket League"), "{j}");
+    assert!(veille().is_empty(), "guetté après un seul refus : {:?}", veille());
+    partage.lock().unwrap().progs.clear();
+    faire(&mut b, &ctx, true, 12.0, &mut e);
+    // Seconde partie refusée : guetté
+    partage.lock().unwrap().progs = vec![jeu];
+    faire(&mut b, &ctx, true, 12.0, &mut e);
+    assert_eq!(veille(), vec![json!("rocketleague.exe")]);
+}
+
+/// Audit du 28/11 : une veille par nom de programme voit toutes les fenêtres d'un jeu ouvert plusieurs fois ; seules
+/// les images du programme mesuré comptent
+#[test]
+fn seules_les_images_du_programme_mesure_comptent() {
+    let mut im = nevermind_perf::fps::Images::du_programme(10);
+    im.ligne("Application,ProcessID,MsBetweenPresents");
+    im.ligne("jeu.exe,10,16.6");
+    im.ligne("jeu.exe,20,100.0");
+    im.ligne("jeu.exe,10,16.6");
+    assert_eq!(im.nombre(), 2);
+    let mut tout = nevermind_perf::fps::Images::default();
+    tout.ligne("Application,ProcessID,MsBetweenPresents");
+    tout.ligne("jeu.exe,10,16.6");
+    tout.ligne("jeu.exe,20,100.0");
+    assert_eq!(tout.nombre(), 2, "sans programme donné, tout compte");
+}

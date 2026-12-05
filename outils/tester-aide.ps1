@@ -107,6 +107,8 @@ $valeursPc = @{ '{windows}' = [Environment]::GetFolderPath('Windows'); '{bloc-no
 $corpus = Read-Cas 'aide\demandes.json' $valeursPc -Minimum 185
 $acceptees = @(); $refusees = @(); $nbCorpus = 0; $nbSautes = 0
 foreach ($c in @($corpus.cas)) {
+    # (« aide-rust » : une demande que seule l'Aide en Rust connaît, « reseau.public » de l'audit du 28/11)
+    if (@($c.besoin) -contains 'aide-rust') { $nbSautes++; continue }
     if (@($c.besoin) -contains 'carte' -and -not $carte) { $nbSautes++; continue }
     if (@($c.besoin) -contains 'carte-connexion' -and -not $connexion) { $nbSautes++; continue }
     $nbCorpus++

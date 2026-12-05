@@ -41,6 +41,7 @@ const GESTES_SUR_CLIC: &[&str] = &[
     "smb1.couper",                  // réseau, geste de l'audit : bouton
     "dns.regler",                   // réseau et retour en arrière : boutons
     "carte.relancer",               // réseau, « Relancer la carte » : bouton
+    "reseau.public",                // réseau, geste de l'audit « Passer en Public » : bouton
     "processus.fermer",             // jeux, « Fermer X » du diagnostic d'une partie, puis « Oui »
 ];
 

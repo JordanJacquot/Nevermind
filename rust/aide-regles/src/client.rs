@@ -2,6 +2,11 @@
 //! de Nevermind (le programme qui fait tourner Nevermind), reconnu par son chemin complet lu par Windows. Jamais par
 //! le nom : toutes les applis de la suite tournent dans un « Mindset.exe ». Le relais Nevermind.exe ne parle jamais à
 //! l'Aide.
+//!
+//! Ce n'est PAS une barrière de sécurité : tout programme du même compte peut lancer ce Mindset.exe ou s'y glisser, sans
+//! signature vérifiée. La vraie frontière est la liste fermée des demandes (`demandes::verifier`) : rien n'y doit
+//! permettre de prendre la main sur le PC ni d'affaiblir sa protection. D'où, en plus (audit du 28/11) : pas de
+//! fermeture d'un programme lancé en administrateur, ni de priorité posée sur un antivirus inscrit.
 
 use crate::{chemin, texte};
 

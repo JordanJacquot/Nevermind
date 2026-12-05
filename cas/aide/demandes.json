@@ -195,6 +195,9 @@
     {"nom":"Relancer une carte réseau : seulement un vrai numéro de carte (un nombre entier, pas un texte)","entree":{"action":"carte.relancer","parametres":{"Index":["{carte-connexion}"]}},"attendu":{"accepte":false},"besoin":["carte-connexion"]},
     {"nom":"Relancer une carte réseau : seulement un vrai numéro de carte (un nombre entier, pas un texte)","entree":{"action":"carte.relancer","parametres":{"Index":{"Index":"{carte-connexion}"}}},"attendu":{"accepte":false},"besoin":["carte-connexion"]},
     {"nom":"Relancer une carte réseau : une carte qui n'existe pas","entree":{"action":"carte.relancer","parametres":{"Index":2147483647}},"attendu":{"accepte":false}},
-    {"nom":"Relancer une carte réseau : une carte qui n'existe pas","entree":{"action":"carte.relancer","parametres":{"Index":999999}},"attendu":{"accepte":false}}
+    {"nom":"Relancer une carte réseau : une carte qui n'existe pas","entree":{"action":"carte.relancer","parametres":{"Index":999999}},"attendu":{"accepte":false}},
+    {"nom":"Acceptée : passer le réseau d'une carte du PC en Public (Aide en Rust seulement)","entree":{"action":"reseau.public","parametres":{"Index":"{carte}"}},"attendu":{"accepte":true},"besoin":["carte","aide-rust"]},
+    {"nom":"Passer en Public : seulement un vrai numéro de carte","entree":{"action":"reseau.public","parametres":{"Index":"12"}},"attendu":{"accepte":false},"besoin":["aide-rust"]},
+    {"nom":"Passer en Public : une carte qui n'existe pas","entree":{"action":"reseau.public","parametres":{"Index":999999}},"attendu":{"accepte":false},"besoin":["aide-rust"]}
   ]
 }

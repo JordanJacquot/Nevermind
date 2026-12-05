@@ -393,6 +393,10 @@ impl Systeme for FauxSysteme {
         self.etat().appels.push(format!("relance carte {index}"));
         Ok(())
     }
+    fn reseau_public(&self, index: i32) -> Result<(), String> {
+        self.etat().appels.push(format!("public carte {index}"));
+        Ok(())
+    }
     fn pare_feu_regles(&self) -> Result<Vec<String>, String> {
         if let Some(d) = self.regles_lentes {
             std::thread::sleep(d);
@@ -1077,4 +1081,51 @@ fn la_premiere_demande_n_attend_pas_le_renommage_des_regles() {
     );
     assert!(rep.lock().unwrap()[0].contains("\"ok\":true"), "{:?}", rep.lock().unwrap());
     assert_eq!(f.etat().regles, vec!["Nevermind : bloque Vieux".to_string()], "anciennes règles pas renommées");
+}
+
+/// Audit du 28/11 : l'origine du DNS gardée par l'Aide n'était jamais oubliée. Elle l'est dès que le DNS est remis
+/// comme avant Nevermind (ici : automatique), et reste tant qu'il ne l'est pas.
+#[test]
+fn origine_du_dns_oubliee_une_fois_remise() {
+    let s = FauxSysteme::new();
+    let lire =
+        || s.reg_lire(Ruche::Machine, r"SOFTWARE\Mindset\Nevermind\Aide\Dns", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+    let r = demander(&s, NEVERMIND as u32, r#"{"a":"dns.regler","p":{"Index":12,"Serveurs":["1.1.1.1","1.0.0.1"]}}"#);
+    assert_eq!(r["r"], "ok", "{r}");
+    assert_eq!(lire(), Some(ValeurLue::Texte(String::new())), "origine (automatique) gardée");
+    let r = demander(&s, NEVERMIND as u32, r#"{"a":"dns.regler","p":{"Index":12,"Serveurs":["8.8.8.8","8.8.4.4"]}}"#);
+    assert_eq!(r["r"], "ok", "{r}");
+    assert!(lire().is_some(), "pas remis comme avant : l'origine reste");
+    let r = demander(&s, NEVERMIND as u32, r#"{"a":"dns.regler","p":{"Index":12,"Serveurs":[]}}"#);
+    assert_eq!(r["r"], "ok", "{r}");
+    assert_eq!(lire(), None, "remis comme avant : l'origine est oubliée");
+}
+
+/// Audit du 28/11 : l'Aide ne ferme plus un programme lancé en administrateur (tout programme du compte peut faire
+/// parler Mindset.exe, sans la fenêtre « Voulez-vous autoriser » de Windows)
+#[test]
+fn pas_de_fermeture_d_un_programme_lance_en_administrateur() {
+    let mut s = FauxSysteme::new();
+    s.processus.retain(|x| x.pid != 800 && x.pid != 804);
+    s.processus.push(FauxProcessus { eleve: 1, ..p(806, r"C:\Jeux\outil.exe", ELODIE) });
+    s.processus.push(p(807, r"C:\Jeux\outil.exe", ELODIE));
+    let r = demander(&s, NEVERMIND as u32, r#"{"a":"processus.fermer","p":{"Nom":"outil"}}"#);
+    assert_eq!(r["r"], 1, "{r}");
+    assert_eq!(s.etat().fermes, vec![807]);
+}
+
+/// Audit du 28/11 : « Passer le réseau en Public » se fait par l'Aide (il demande les droits administrateur), seulement
+/// sur une carte qui existe ; une demande refusée ne touche à rien
+#[test]
+fn reseau_public_par_l_aide() {
+    let s = FauxSysteme::new();
+    let r = demander(&s, NEVERMIND as u32, r#"{"a":"reseau.public","p":{"Index":12}}"#);
+    assert_eq!(r["r"], "ok", "{r}");
+    assert_eq!(s.etat().appels, vec!["public carte 12".to_string()]);
+    for p in [r#"{"Index":99}"#, r#"{"Index":"12"}"#, r#"{"Index":0}"#, "{}"] {
+        let s = FauxSysteme::new();
+        let r = demander(&s, NEVERMIND as u32, &format!(r#"{{"a":"reseau.public","p":{p}}}"#));
+        assert!(demandes::est_un_refus(r["e"].as_str().unwrap_or_default()), "{p} : {r}");
+        assert!(s.etat().appels.is_empty(), "{p}");
+    }
 }

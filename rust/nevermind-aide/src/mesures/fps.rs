@@ -37,13 +37,25 @@ struct Etat {
     veille: Vec<String>,
     rattachee: bool,
     donner_entete: bool,
+    /// La cible du dernier lancement (« --process_id 1234 ... »), pour le relancer une fois
+    cible: String,
+    /// Le dernier PresentMon a trouvé sa session encore prise (« session déjà ouverte ») : il est relancé une fois
+    relancer: bool,
+    /// Ce lancement est déjà le second essai : pas de troisième
+    second_essai: bool,
 }
 
 impl Etat {
     /// Veille en cours, pas encore prise par un jeu
     fn en_veille(&self) -> bool {
-        !self.veille.is_empty() && !self.rattachee && self.en_cours.is_some() && !self.fin
+        !self.veille.is_empty() && !self.rattachee && self.en_cours.is_some() && !self.fin && !self.relancer
     }
+}
+
+/// L'erreur de PresentMon quand la session de mesure de ce nom est encore ouverte (environ une partie sur dix entre
+/// la 2.3.1 et la 2.3.7 : l'ancien PresentMon, tué, ne l'avait pas encore rendue)
+fn session_encore_prise(l: &str) -> bool {
+    aide_regles::texte::minuscules(l).contains("session_name with a different name")
 }
 
 /// La mesure des FPS de l'Aide (une seule à la fois)
@@ -96,14 +108,23 @@ impl Fps {
     }
 
     fn lancer(&self, s: &dyn Systeme, exe: &str, cible: &str) -> Result<(), String> {
+        self.lancer_essai(s, exe, cible, false)
+    }
+
+    /// `second` : relance après « session déjà ouverte » (une seule)
+    fn lancer_essai(&self, s: &dyn Systeme, exe: &str, cible: &str, second: bool) -> Result<(), String> {
         // (gels : l'ancien PresentMon est coupé sans fermer sa session, jusqu'à 3 s que Nevermind attendait sur le fil
-        //  des blocs ; le nouveau la ferme lui-même, `--stop_existing_session`. S'il ne se lance pas, elle est fermée)
+        //  des blocs ; le nouveau la ferme lui-même, `--stop_existing_session`. S'il ne se lance pas, elle est fermée.
+        //  L'arrêt attend la vraie fin de l'ancien, 1 s au plus : tant qu'il vit, sa session ne peut pas être rendue)
         let ancien = self.couper();
         let numero = {
             let mut e = self.etat();
             e.lignes.clear();
             e.fin = false;
             e.exe = exe.to_string();
+            e.cible = cible.to_string();
+            e.relancer = false;
+            e.second_essai = second;
             e.entete = None;
             e.lancements += 1;
             e.lancements
@@ -147,16 +168,37 @@ impl Fps {
                 }
             }
             SortiePm::Erreur(l) => {
-                if !l.is_empty() {
+                // Session encore prise : ce PresentMon va s'arrêter, il est relancé une fois (à la prochaine lecture,
+                // ou à la prochaine demande de veille), sans que Nevermind voie l'erreur ni la fin
+                if !e.second_essai && session_encore_prise(&l) {
+                    e.relancer = true;
+                } else if !l.is_empty() {
                     e.lignes.push_back(format!("#ERR {l}"));
                 }
             }
+            SortiePm::Fin if e.relancer => {}
             SortiePm::Fin => e.fin = true,
         }
     }
 
-    /// Les lignes arrivées depuis la dernière lecture (5 000 au plus), « #FIN » une fois PresentMon arrêté et tout lu
-    pub fn lire(&self) -> String {
+    /// Les lignes arrivées depuis la dernière lecture (5 000 au plus), « #FIN » une fois PresentMon arrêté et tout lu.
+    /// Une mesure dont la session était encore prise est d'abord relancée (une fois).
+    pub fn lire(&self, s: &dyn Systeme) -> String {
+        let relance = {
+            let e = self.etat();
+            (e.relancer && e.rattachee).then(|| (e.exe.clone(), e.cible.clone(), e.veille.clone()))
+        };
+        if let Some((exe, cible, veille)) = relance {
+            if let Err(m) = self.lancer_essai(s, &exe, &cible, true) {
+                let mut e = self.etat();
+                e.lignes.push_back(format!("#ERR {m}"));
+                e.fin = true;
+            }
+            let mut e = self.etat();
+            e.veille = veille;
+            e.rattachee = true;
+            e.donner_entete = false;
+        }
         let mut e = self.etat();
         let mut t = String::new();
         // Première lecture après un rattachement : les noms des colonnes d'abord

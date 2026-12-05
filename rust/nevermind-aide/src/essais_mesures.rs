@@ -446,3 +446,41 @@ fn un_nouveau_presentmon_n_attend_pas_la_fermeture_de_l_ancien() {
     let lancements = s.mesures.lock().unwrap().lancements.clone();
     assert!(lancements.last().unwrap().starts_with("--terminate_existing_session --session_name "), "{lancements:?}");
 }
+
+/// Audit du 28/11 : environ une partie sur dix sans FPS, « Use --session_name with a different name » (la session de
+/// l'ancien PresentMon pas encore rendue). Le PresentMon qui le dit est relancé une fois, sans que Nevermind voie
+/// l'erreur ni la fin ; au second refus, l'erreur et la fin passent comme avant.
+#[test]
+fn session_encore_prise_relance_une_fois() {
+    let mut s = FauxSysteme::new().avec_compte_par_defaut(ELODIE);
+    s.processus.push(p(4242, r"C:\Jeux\Hades\Hades.exe", ELODIE));
+    let etat = etat_aide();
+    let refus = "PresentMon: a session named X already exists.          Use --session_name with a different name to start a new session.";
+    let parler = |s: &FauxSysteme, sortie: SortiePm| {
+        let rappel = s.mesures.lock().unwrap().rappel_pm.clone().unwrap();
+        rappel(sortie);
+    };
+    assert_eq!(demander(&s, &etat, "fps.demarrer", &json!({ "Pid": 4242 }))["r"], "ok");
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    let lu = demander(&s, &etat, "fps.lire", &Value::Null)["r"].as_str().unwrap().to_string();
+    assert!(!lu.contains("#ERR") && !lu.contains("#FIN"), "{lu}");
+    let lancements = s.mesures.lock().unwrap().lancements.clone();
+    assert_eq!(lancements.len(), 2, "{lancements:?}");
+    assert!(lancements[1].starts_with("--process_id 4242 "), "{lancements:?}");
+    // Le second PresentMon mesure bien
+    parler(&s, SortiePm::Ligne("Application,ProcessID".into()));
+    parler(&s, SortiePm::Ligne("Hades.exe,4242".into()));
+    let lu = demander(&s, &etat, "fps.lire", &Value::Null)["r"].as_str().unwrap().to_string();
+    assert!(lu.contains("Hades.exe,4242"), "{lu}");
+    // Un second refus de suite : plus de relance, l'erreur et la fin arrivent
+    assert_eq!(demander(&s, &etat, "fps.arreter", &Value::Null)["r"], "ok");
+    assert_eq!(demander(&s, &etat, "fps.demarrer", &json!({ "Pid": 4242 }))["r"], "ok");
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    let _ = demander(&s, &etat, "fps.lire", &Value::Null);
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    let lu = demander(&s, &etat, "fps.lire", &Value::Null)["r"].as_str().unwrap().to_string();
+    assert!(lu.contains("#ERR") && lu.contains("#FIN"), "{lu}");
+}

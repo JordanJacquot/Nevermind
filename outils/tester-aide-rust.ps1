@@ -98,7 +98,8 @@ try {
     $corpus = Read-Cas 'aide\demandes.json' $valeurs -Minimum 185
 
     # 1. Les demandes refusées : même refus, même message
-    foreach ($c in @($corpus.cas | Where-Object { -not $_.attendu.accepte })) {
+    # (« aide-rust » : une demande que seule l'Aide en Rust connaît, rien à comparer)
+    foreach ($c in @($corpus.cas | Where-Object { -not $_.attendu.accepte -and @($_.besoin) -notcontains 'aide-rust' })) {
         $ligne = ConvertTo-Json -InputObject @{ a = $c.entree.action; p = $c.entree.parametres } -Depth 10 -Compress
         $r = @{}; foreach ($n in $canaux.Keys) { $r[$n] = Send-Demande $canaux[$n] $ligne }
         $nb++

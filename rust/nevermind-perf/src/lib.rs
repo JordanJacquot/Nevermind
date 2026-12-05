@@ -37,6 +37,8 @@ use systeme::{Compteur, EtatCompteur, Programme, Systeme};
 
 /// Les jeux dont l'anti-triche refuse une mesure démarrée après eux, connus d'avance ($FpsVeilleConnus)
 const VEILLE_CONNUS: [&str; 1] = ["bf6.exe"];
+/// Réglage : les jeux qui ont refusé une mesure une fois (programme, nombre de refus de suite)
+const REFUS: &str = "FpsRefus";
 /// La page des gestes automatiques du mode jeu, dans « Attends la fin de « Début de partie » (Mode jeu) »
 const PAGE: &str = "Mode jeu";
 /// La clé du travail de fond du mode jeu, et son attente (lot I)
@@ -481,6 +483,10 @@ impl BlocPerf {
             let pid = s.pid;
             if !self.sys().vivant(pid) {
                 self.fin_partie(ctx, effets);
+                // (audit du 28/11 : la veille repart 1 s après la fin de la partie, pas 5 s plus tard ; un jeu à
+                //  anti-triche lancé juste après, BF6 6 s après un autre jeu, la trouvait encore coupée et sa mesure
+                //  était refusée. Au passage suivant, pas dans celui-ci : les arrêts de la partie partent d'abord)
+                self.proch_detection = self.maintenant() + 1.0;
             }
             return;
         }
@@ -592,6 +598,50 @@ impl BlocPerf {
         utile
     }
 
+    /// Un jeu a refusé une mesure démarrée après lui (« accès refusé ») : guetté avant son lancement seulement au second
+    /// refus de suite (audit du 28/11 : un seul refus, venu sans doute de l'anti-triche d'un autre jeu qui démarrait,
+    /// marquait pour toujours un jeu mesuré sans problème 79 fois). Pas compté si un autre jeu guetté est ouvert.
+    fn refus_anti_triche(&mut self, ctx: &Contexte, exe: &str, veille: &[String]) {
+        let progs = self.programmes();
+        let autre = veille
+            .iter()
+            .find(|n| !texte::egal(n, exe) && progs.iter().any(|p| texte::egal(&format!("{}.exe", p.nom), n)));
+        if let Some(autre) = autre {
+            ctx.journal(&format!("Mesure des FPS : refus pour {exe} pendant que {autre} est ouvert, pas retenu"));
+            return;
+        }
+        let mut refus = match ctx.reglage(REFUS) {
+            Some(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        let n = refus.get(exe).and_then(Value::as_u64).unwrap_or(0) + 1;
+        if n >= 2 {
+            refus.remove(exe);
+            let mut l = liste(ctx.reglage("FpsVeille").as_ref());
+            l.push(json!(exe));
+            let _ = ctx.ecrire_reglage("FpsVeille", Value::Array(l), false);
+            ctx.journal(&format!(
+                "Mesure des FPS : {exe} refuse une mesure démarrée après lui, elle sera lancée avant lui la prochaine fois"
+            ));
+        } else {
+            refus.insert(exe.to_string(), json!(n));
+            ctx.journal(&format!(
+                "Mesure des FPS : {exe} a refusé la mesure une fois ; s'il refuse encore à la prochaine partie, elle sera lancée avant lui"
+            ));
+        }
+        let _ = ctx.ecrire_reglage(REFUS, Value::Object(refus), false);
+    }
+
+    /// Une partie mesurée avec des images : son refus d'avant ne compte plus (il en faut deux de suite)
+    fn refus_oublie(ctx: &Contexte, cle: &str) {
+        let exe = format!("{cle}.exe");
+        if let Some(Value::Object(mut m)) = ctx.reglage(REFUS)
+            && m.remove(&exe).is_some()
+        {
+            let _ = ctx.ecrire_reglage(REFUS, Value::Object(m), false);
+        }
+    }
+
     /// Update-FpsVeilleAntiTriche : les jeux à anti-triche EA repérés à l'installation, guettés dès leur première partie
     fn veille_anti_triche(&mut self, ctx: &Contexte) {
         let Some(jeux) = self.jeux.clone() else { return };
@@ -669,7 +719,7 @@ impl BlocPerf {
             cle: exe.to_lowercase(),
             debut: t,
             debut_s: nevermind_noyau::contexte::horodatage(),
-            images: fps::Images::default(),
+            images: fps::Images::du_programme(pid),
             courbe: Vec::new(),
             ticks: 0,
             exclusif: false,
@@ -778,6 +828,7 @@ impl BlocPerf {
         let veille = Self::veille_jeux(ctx);
         let t = self.maintenant();
         let mut lire_sys = false;
+        let mut refus_a_noter = None;
         let lire_procs;
         {
             let Some(c) = self.cible.as_mut() else { return };
@@ -804,10 +855,7 @@ impl BlocPerf {
                     if refus {
                         let e = format!("{}.exe", c.cle);
                         if !veille.contains(&e) {
-                            let mut l = liste(ctx.reglage("FpsVeille").as_ref());
-                            l.push(json!(e));
-                            let _ = ctx.ecrire_reglage("FpsVeille", Value::Array(l), false);
-                            ctx.journal(&format!("Mesure des FPS : {e} refuse une mesure démarrée après lui, elle sera lancée avant lui la prochaine fois"));
+                            refus_a_noter = Some(e);
                         }
                     }
                 }
@@ -820,6 +868,9 @@ impl BlocPerf {
                 lire_sys = devant;
             }
             lire_procs = c.ticks % 20 == 0;
+        }
+        if let Some(e) = refus_a_noter {
+            self.refus_anti_triche(ctx, &e, &veille);
         }
         if lire_sys {
             // (un relevé frais, au lieu de la dernière mesure en direct, peut-être vieille de 10 s)
@@ -1006,6 +1057,8 @@ impl BlocPerf {
     ) {
         if bilan.resume[3] == 0.0 {
             ctx.journal(&format!("Mesure des FPS: aucune image reçue pour {nom}. {erreur}"));
+        } else {
+            Self::refus_oublie(ctx, &cle);
         }
         let gpus = self.cartes();
         let ecrans = self.sys().ecrans();

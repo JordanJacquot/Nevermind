@@ -111,6 +111,7 @@ pub const ACTIONS_QUI_CHANGENT: &[&str] = &[
     "service.regler",
     "dns.regler",
     "carte.relancer",
+    "reseau.public",
     "pare-feu.bloquer",
     "pare-feu.debloquer",
     "pare-feu.debloquer-tout",

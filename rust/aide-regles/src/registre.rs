@@ -63,6 +63,11 @@ impl Regle {
     pub fn demarrage(&self) -> bool {
         matches!(self.cle, CleRegle::Demarrage)
     }
+
+    /// La priorité d'un programme (PerfOptions) : le nom de ce programme dans la clé `cle`, sinon `None`
+    pub fn priorite_de<'a>(&self, cle: &'a str) -> Option<&'a str> {
+        if matches!(self.cle, CleRegle::PerfOptions) { programme_perf(cle) } else { None }
+    }
 }
 
 const IFEO: &str = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\";

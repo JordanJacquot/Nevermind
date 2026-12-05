@@ -39,7 +39,11 @@ pub fn faire(d: Demande, s: &dyn Systeme, client: u32, etat: &EtatAide) -> Resul
 
         Demande::RegEcrire { cle, nom, valeur } => {
             let (ruche, sous) = registre::decouper(&cle).ok_or_else(|| format!("Clé non prise en charge : {cle}"))?;
-            garder_origine(s, &cle, &nom);
+            // (audit du 28/11 : pas d'origine pour un réglage que l'Aide ne remet jamais, le Bureau à distance coupé ou
+            //  le contrôle des comptes rallumé ; reprise par Nevermind, elle faisait échouer « Tout restaurer »)
+            if !registre::regle(&cle, &nom).is_ok_and(|r| r.garde.is_some()) {
+                garder_origine(s, &cle, &nom);
+            }
             let v = match valeur {
                 Valeur::DWord(n) => ValeurLue::DWord(n as u32),
                 Valeur::Binaire(o) => ValeurLue::Binaire(o),
@@ -72,12 +76,27 @@ pub fn faire(d: Demande, s: &dyn Systeme, client: u32, etat: &EtatAide) -> Resul
             }
             s.dns_appliquer(&carte, &serveurs)?;
             s.dns_vider_cache();
+            // Remis comme avant Nevermind : l'origine est oubliée (audit du 28/11 : gardée pour toujours, elle faisait
+            // refuser plus tard un DNS mis à la main par l'utilisateur, puis changé et remis par Nevermind)
+            let origine = match s.reg_lire(Ruche::Machine, CLE_DNS, &carte.guid) {
+                Some(ValeurLue::Texte(t)) | Some(ValeurLue::TexteEtendu(t)) => Some(t),
+                Some(ValeurLue::Multi(l)) => Some(l.join(" ")),
+                _ => None,
+            };
+            if origine.is_some_and(|o| meme_dns(&o, &serveurs)) {
+                let _ = s.reg_effacer(Ruche::Machine, CLE_DNS, &carte.guid);
+            }
             ok()
         }
 
         // La carte de la connexion, éteinte puis rallumée par Windows (Restart-NetAdapter) : elle renégocie sa vitesse
         Demande::CarteRelancer { index } => {
             s.carte_relancer(index).map_err(|e| format!("Windows n'a pas pu relancer la carte réseau : {e}"))?;
+            ok()
+        }
+
+        Demande::ReseauPublic { index } => {
+            s.reseau_public(index).map_err(|e| format!("Windows n'a pas pu passer le réseau en Public : {e}"))?;
             ok()
         }
 
@@ -226,7 +245,7 @@ pub fn faire(d: Demande, s: &dyn Systeme, client: u32, etat: &EtatAide) -> Resul
             etat.mesures.fps.veiller(s, &pm, &noms)?;
             ok()
         }
-        Demande::FpsLire => Ok(json!(etat.mesures.fps.lire())),
+        Demande::FpsLire => Ok(json!(etat.mesures.fps.lire(s))),
         Demande::FpsArreter => {
             etat.mesures.fps.arreter(s);
             ok()
@@ -348,6 +367,13 @@ impl DuCompte {
 fn nom_processus(nom: &str) -> String {
     let court = if texte::finit(nom, ".exe") { &nom[..nom.len() - 4] } else { nom };
     format!("{court}.exe")
+}
+
+/// Les serveurs d'origine gardés (« 1.1.1.1 1.0.0.1 », ou vide : automatique) sont-ils ceux-là ?
+fn meme_dns(origine: &str, serveurs: &[String]) -> bool {
+    let o: Vec<&str> = origine.split([',', ' ', '\t', '\r', '\n']).filter(|x| !x.is_empty()).collect();
+    let s: Vec<&str> = serveurs.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    texte::egal(&o.join(","), &s.join(","))
 }
 
 /// La clé des réglages TCP/IP d'une carte
@@ -543,7 +569,9 @@ fn fermer(
         {
             continue;
         }
-        if fermeture::refus(&ctx, &f, true).is_some() {
+        // (audit du 28/11 : jamais un programme lancé en administrateur ; tout programme du compte peut faire parler
+        //  Mindset.exe, la fenêtre « Voulez-vous autoriser » de Windows ne serait pas passée)
+        if fermeture::refus(&ctx, &f, false).is_some() {
             continue;
         }
         // Revérifié juste avant de fermer : toujours en cours, même heure de démarrage, même programme

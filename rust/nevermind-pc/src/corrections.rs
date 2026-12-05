@@ -616,11 +616,19 @@ pub fn annuler_journal(m: &mut Moteur, journal: &[Value]) -> Vec<String> {
             match champ_texte(e, "Type").as_str() {
                 "reg" => {
                     let (p, n) = (champ_texte(e, "Path"), champ_texte(e, "Name"));
-                    if champ_vrai(e, "Existed") {
+                    let r = if champ_vrai(e, "Existed") {
                         let v = ValeurReg::depuis(e.get("Value").unwrap_or(&Value::Null), &champ_texte(e, "Kind"));
-                        m.ecrire_reg(&p, &n, &v)?;
+                        m.ecrire_reg(&p, &n, &v)
                     } else {
-                        m.effacer_reg(&p, &n)?;
+                        m.effacer_reg(&p, &n)
+                    };
+                    // (audit du 28/11 : un réglage que l'Aide garde, le Bureau à distance coupé ou le contrôle des
+                    //  comptes rallumé, ne sera jamais remis : pas une erreur à chaque annulation)
+                    if let Err(x) = r {
+                        if !refus_de_l_aide(&x) {
+                            return Err(x);
+                        }
+                        m.pc.journal(&format!("Annulation : {p}\\{n} gardé par l'Aide ({x})"));
                     }
                 }
                 "power" => {
@@ -704,6 +712,11 @@ pub fn annuler_journal(m: &mut Moteur, journal: &[Value]) -> Vec<String> {
     erreurs
 }
 
+/// L'Aide a refusé la demande (sa liste fermée ne la permettra jamais), ce n'est pas un échec passager
+fn refus_de_l_aide(erreur: &str) -> bool {
+    aide_regles::demandes::est_un_refus(erreur)
+}
+
 fn est_guid(s: &str) -> bool {
     s.len() == 36 && reglages::GUID.find(s).is_some_and(|m| m.start() == 0 && m.end() == 36)
 }
@@ -751,6 +764,16 @@ pub fn tout_restaurer(m: &mut Moteur) -> Vec<String> {
             }
             Ok(())
         })();
+        // (audit du 28/11 : un réglage que l'Aide refuse de remettre, le Bureau à distance coupé ou le contrôle des
+        //  comptes rallumé, est retiré de la sauvegarde au lieu de faire échouer « Tout restaurer » et la
+        //  désinstallation à chaque fois ; l'Aide n'accepte que sa liste fermée, il ne le sera jamais)
+        let r = match r {
+            Err(x) if refus_de_l_aide(&x) => {
+                m.pc.journal(&format!("Restauration : {p}\\{n} gardé par l'Aide, retiré de la sauvegarde ({x})"));
+                Ok(())
+            }
+            r => r,
+        };
         match r {
             Ok(()) => {
                 m.sv.registre.remove(&cle);

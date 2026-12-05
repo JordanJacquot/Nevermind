@@ -527,22 +527,6 @@ pub fn telecharger_fabricants(chemin: &std::path::Path) {
     }
 }
 
-/// Passer le réseau de cette carte en public (Set-NetConnectionProfile, comme la version PowerShell : sans droits
-/// administrateur, Windows peut refuser). Avec le permis du verrou des gestes (lot J, suite).
-pub fn passer_public(_p: &nevermind_noyau::Permis, index: i64) -> Result<(), String> {
-    let o = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!("Set-NetConnectionProfile -InterfaceIndex {index} -NetworkCategory Public -ErrorAction Stop"),
-        ])
-        .creation_flags(SANS_FENETRE)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(()) } else { Err(lectures::texte_oem(&o.stderr).trim().to_string()) }
-}
-
 #[cfg(test)]
 mod tests {
     /// Lecture seule de ce PC (lancé à la main : `cargo test -p nevermind-reseau lecture_de_ce_pc -- --ignored

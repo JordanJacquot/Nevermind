@@ -56,6 +56,10 @@ pub struct Images {
     i_mode: Option<usize>,
     i_cpu: Option<usize>,
     i_gpu: Option<usize>,
+    i_pid: Option<usize>,
+    /// Le programme mesuré : les images des autres (une veille par nom de programme voit toutes les fenêtres d'un jeu
+    /// ouvert plusieurs fois) ne comptent pas. Aucun : toutes comptent.
+    pub pid: Option<u32>,
     busy_ft: f64,
     cpu_busy: f64,
     gpu_busy: f64,
@@ -93,6 +97,8 @@ impl Default for Images {
             i_mode: None,
             i_cpu: None,
             i_gpu: None,
+            i_pid: None,
+            pid: None,
             busy_ft: 0.0,
             cpu_busy: 0.0,
             gpu_busy: 0.0,
@@ -124,6 +130,11 @@ pub struct Bilan {
 }
 
 impl Images {
+    /// Les images du seul programme `pid`
+    pub fn du_programme(pid: u32) -> Self {
+        Self { pid: Some(pid), ..Default::default() }
+    }
+
     /// Le nombre d'images gardées
     pub fn nombre(&self) -> usize {
         self.tout.len()
@@ -149,7 +160,17 @@ impl Images {
                 if c == "GPUBusy" || c == "MsGPUBusy" {
                     self.i_gpu = Some(i);
                 }
+                if c == "ProcessID" {
+                    self.i_pid = Some(i);
+                }
             }
+            return;
+        }
+        // (audit du 28/11 : un jeu ouvert dans plusieurs fenêtres mélangeait leurs images, moyenne et 1 % bas faux)
+        if let (Some(i), Some(voulu)) = (self.i_pid, self.pid)
+            && let Some(Ok(p)) = cols.get(i).map(|x| x.trim().parse::<u32>())
+            && p != voulu
+        {
             return;
         }
         if let Some(m) = self.i_mode

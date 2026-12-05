@@ -609,3 +609,34 @@ fn un_reglage_demande_par_une_autre_page_montre_son_attente() {
     assert_eq!(derniere, Some(json!("")), "l'attente reste à l'écran : {tout:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Audit du 28/11 : le Bureau à distance coupé et le contrôle des comptes rallumé étaient notés dans la sauvegarde ;
+/// « Tout restaurer » et la désinstallation voulaient les remettre, l'Aide refusait (« L'Aide garde ce réglage »), et
+/// l'erreur revenait à chaque fois. Un refus de l'Aide retire l'entrée ; l'annulation d'une ligne n'échoue plus.
+#[test]
+fn un_reglage_garde_par_l_aide_est_retire_au_lieu_d_echouer() {
+    let d = dossier("garde-aide");
+    let ctx = Contexte::nouveau(d.join("a"), d.join("d"), false, true).partage();
+    let refus = "L'Aide garde ce réglage : le Bureau à distance reste coupé : l'Aide ne le rallume jamais.";
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        if a == "reg.ecrire" || a == "reg.effacer" { Err(refus.to_string()) } else { Ok(json!("OK")) }
+    }));
+    let _g = ctx.prendre_geste("Tout restaurer", "Ton PC").unwrap();
+    let chemin = r"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server";
+    let ligne = json!({ "Type": "reg", "Path": chemin, "Name": "fDenyTSConnections", "Existed": true, "Value": 0, "Kind": "DWord" });
+    let mut p = PcWindows::nouveau(&ctx);
+    let mut sv = Sauvegarde::default();
+    sv.registre.insert(format!("{chemin}|fDenyTSConnections"), ligne.clone());
+    let erreurs = {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        nevermind_pc::corrections::tout_restaurer(&mut m)
+    };
+    assert!(erreurs.is_empty(), "{erreurs:?}");
+    assert!(sv.registre.is_empty(), "l'entrée gardée par l'Aide reste dans la sauvegarde : {:?}", sv.registre);
+    let erreurs = {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        annuler_journal(&mut m, &[ligne])
+    };
+    assert!(erreurs.is_empty(), "{erreurs:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

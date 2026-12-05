@@ -18,7 +18,7 @@ use windows::Win32::System::Variant::{
 };
 use windows::Win32::System::Wmi::{
     IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_FLAG_RETURN_WBEM_COMPLETE, WbemLocator,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_FLAG_RETURN_WBEM_COMPLETE, WBEM_GENERIC_FLAG_TYPE, WbemLocator,
 };
 use windows::core::{BSTR, HSTRING, PCWSTR};
 
@@ -251,6 +251,34 @@ pub fn methode_objet(espace: &str, wql: &str, methode: &str) -> Result<bool, Str
                 return Err(format!("WMI : {methode} a répondu {n}"));
             }
         }
+        Ok(true)
+    }
+}
+
+/// Change la propriété entière `propriete` du premier objet WMI trouvé par `wql` (comme Set-NetConnectionProfile,
+/// qui fait la même chose) ; faux si aucun objet n'est trouvé
+pub fn changer_entier(espace: &str, wql: &str, propriete: &str, valeur: i32) -> Result<bool, String> {
+    let s = wmi(espace)?;
+    // SAFETY : appels COM ordinaires ; le VARIANT est un entier, rien à libérer
+    unsafe {
+        let e: IEnumWbemClassObject = s
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from(wql),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .map_err(|e| message(&e))?;
+        let mut objets = [None];
+        let mut n = 0u32;
+        let _ = e.Next(30_000, &mut objets, &mut n);
+        let Some(o) = objets[0].take() else { return Ok(false) };
+        let mut v = VARIANT::default();
+        let a = &mut *v.Anonymous.Anonymous;
+        a.vt = VT_I4;
+        a.Anonymous.lVal = valeur;
+        o.Put(&HSTRING::from(propriete), 0, &v, 0).map_err(|e| message(&e))?;
+        s.PutInstance(&o, WBEM_GENERIC_FLAG_TYPE(1), None, None).map_err(|e| message(&e))?; // WBEM_FLAG_UPDATE_ONLY
         Ok(true)
     }
 }

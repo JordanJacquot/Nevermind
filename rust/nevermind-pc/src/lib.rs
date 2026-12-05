@@ -1201,7 +1201,26 @@ impl BlocPc {
                     }
                 }))
             }
-            // (« Réactiver » le contrôle des comptes, bloc protection : `Set-Reg` avec sa sauvegarde, puis l'historique)
+            // (« Réactiver » le contrôle des comptes, bloc protection : un changement définitif, avec son « Retour ».
+            //  Audit du 28/11 : avec sa sauvegarde, « Tout restaurer » et la désinstallation voulaient le recouper, et
+            //  l'Aide refusait à chaque fois)
+            "registre-ecrire" if donnees.get("Definitif").is_some_and(Value::is_object) => {
+                let d = donnees.clone();
+                let t = texte("titre");
+                Some(self.geste_fond(ctx, nom, avant, move |_at, pc| {
+                    let demande =
+                        json!({ "Cle": d["Path"], "Nom": d["Name"], "Valeur": d["Value"], "Type": d["Kind"] });
+                    let r = pc.exiger_geste().and_then(|p| pc.aide_qui_change(&p, "reg.ecrire", demande, 120_000));
+                    match r {
+                        Ok(_) => {
+                            let def = &d["Definitif"];
+                            let ligne = json!({ "Type": "definitif", "Quoi": def["Quoi"], "Retour": def["Retour"] });
+                            pc.historique_ajouter(&t, &[], &[ligne]);
+                        }
+                        Err(e) => pc.message(&session::message_erreur(&e)),
+                    }
+                }))
+            }
             "registre-ecrire" => {
                 let mut d = donnees.clone();
                 d["Type"] = json!("reg");

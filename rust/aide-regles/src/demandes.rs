@@ -103,6 +103,10 @@ pub enum Demande {
     CarteRelancer {
         index: i32,
     },
+    /// Le réseau de cette carte passé en « Public » (jamais l'inverse : « Privé » ouvre le partage)
+    ReseauPublic {
+        index: i32,
+    },
     PareFeuBloquer {
         nom: String,
         programme: String,
@@ -327,6 +331,13 @@ pub fn verifier(action: &str, p: &Value, pc: &dyn Pc) -> Result<Demande, String>
                 "Demande refusée : {nom} protège ton PC (Sécurité Windows ou antivirus), l'Aide ne le coupe jamais au démarrage."
             ));
         }
+        // (audit du 28/11) Jamais la priorité d'un antivirus inscrit au Centre de sécurité, même hors de la liste des
+        // programmes connus : un autre programme du compte pourrait sinon le ralentir par l'Aide
+        if let Some(exe) = r.priorite_de(&cle)
+            && pc.antivirus().iter().any(|av| texte::egal(texte::nom_fichier(av), exe))
+        {
+            return Err(format!("Demande refusée : {exe} est un programme de ton antivirus."));
+        }
         return Ok(Demande::RegEcrire { cle, nom, valeur });
     }
 
@@ -407,6 +418,18 @@ pub fn verifier(action: &str, p: &Value, pc: &dyn Pc) -> Result<Demande, String>
             return Err(r.into());
         }
         return Ok(Demande::CarteRelancer { index });
+    }
+
+    if a("reseau.public") {
+        // (audit du 28/11 : Set-NetConnectionProfile demande les droits administrateur, Nevermind le lançait sans eux)
+        // Seulement « Public », le réglage le plus fermé, et une carte qui existe ; jamais une autre catégorie
+        let Some(index) = index_strict(ps::param(p, "Index")) else {
+            return Err(carte::NON_VALABLE.into());
+        };
+        if pc.carte(index).is_none() {
+            return Err(carte::ABSENTE.into());
+        }
+        return Ok(Demande::ReseauPublic { index });
     }
 
     if a("pare-feu.bloquer") {

@@ -127,9 +127,6 @@ impl Sonde for FausseSonde {
             .into(),
         )
     }
-    fn passer_public(&self, _: &nevermind_noyau::Permis, _: i64) -> Result<(), String> {
-        Err("essai".into())
-    }
     fn maintenant(&self) -> [u32; 5] {
         [2026, 11, 6, 21, 30]
     }
@@ -503,8 +500,20 @@ fn le_dns_et_le_bureau_a_distance_sont_notes_avant_d_etre_changes() {
     let v = vus.lock().unwrap();
     let (a, sv) = v.iter().find(|(a, _)| a == "reg.ecrire").expect("l'Aide écrit le registre");
     assert_eq!(a, "reg.ecrire");
-    assert!(sv["Registry"].get(cle).is_some(), "le Bureau à distance n'est pas noté avant : {sv}");
-    assert!(ctx.sauvegarde().registre.contains_key(cle), "pas dans la sauvegarde");
+    // (audit du 28/11 : un changement définitif, avec son « Retour » ; plus dans la sauvegarde, que « Tout restaurer »
+    //  et la désinstallation voulaient remettre, et que l'Aide refusait à chaque fois)
+    assert!(sv["Registry"].get(cle).is_none(), "le Bureau à distance est noté dans la sauvegarde : {sv}");
+    assert!(!ctx.sauvegarde().registre.contains_key(cle), "dans la sauvegarde");
+    let h = tout
+        .iter()
+        .find_map(|x| match x {
+            Effet::Signal { nom, donnees } if nom == "historique" => Some(donnees.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(h["log"][0]["Type"], "definitif", "{h}");
+    assert_eq!(h["log"][0]["Quoi"], "Bureau à distance coupé", "{h}");
+    assert!(h["log"][0]["Retour"].as_str().is_some_and(|r| !r.is_empty()), "{h}");
     let _ = std::fs::remove_dir_all(&ctx.donnees);
 }
 

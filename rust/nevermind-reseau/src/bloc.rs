@@ -517,7 +517,6 @@ impl BlocReseau {
         if act.geste == Geste::Smb1 {
             self.occuper(effets, "smb1", "Désactivation de SMBv1...");
         }
-        let sonde = self.sonde.clone();
         self.geste_nom = Some(nom.to_string());
         let attente = (act.geste != Geste::Smb1).then(|| format!("« {nom} » en cours..."));
         self.travaux.lancer_geste(ctx, GESTE, geste, move |fond| {
@@ -551,17 +550,24 @@ impl BlocReseau {
                     })
                 }
                 Geste::BureauDistance => {
-                    // (Set-Reg, audit-reseau.ps1:302 : la valeur d'avant notée dans la sauvegarde AVANT le changement,
-                    //  pour « Tout restaurer » et la désinstallation ; M9, audit du 08/11 : elle était écrite à la main,
-                    //  « 0 » en dur, sans passer par la sauvegarde)
+                    // (audit du 28/11 : un changement définitif, avec son « Retour », comme le pare-feu ou SMBv1. Noté
+                    //  dans la sauvegarde, « Tout restaurer » et la désinstallation voulaient rallumer le Bureau à
+                    //  distance, et l'Aide, qui ne le rallume jamais, refusait à chaque fois)
                     let cle = r"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server";
-                    let st = ctx.registre_etat(cle, "fDenyTSConnections");
-                    log.push(json!({ "Type": "reg", "Path": cle, "Name": "fDenyTSConnections", "Existed": st["Existed"], "Value": st["Value"], "Kind": st["Kind"], "Nouveau": 1, "NouveauType": "DWord" }));
-                    ctx.exiger_geste().and_then(|p| ctx.changer_registre(&p, cle, "fDenyTSConnections", &json!(1), "DWord"))
+                    ctx.exiger_geste().and_then(|p| ctx.ecrire_registre(&p, cle, "fDenyTSConnections", &json!(1), "DWord")).map(|_| {
+                        definitif(&mut log, "Bureau à distance coupé", "Bureau à distance coupé".into(),
+                            "Paramètres de Windows, Système, « Bureau à distance » : l'activer.");
+                    })
                 }
-                Geste::Public => ctx
-                    .exiger_geste()
-                    .and_then(|p| sonde.passer_public(&p, crate::texte::reel(Some(&act.arg)) as i64)),
+                // (audit du 28/11 : Set-NetConnectionProfile demande les droits administrateur ; Nevermind le lançait
+                //  sans eux, et rien n'était noté. Par l'Aide maintenant, avec sa ligne et son « Retour »)
+                Geste::Public => {
+                    let index = crate::texte::reel(Some(&act.arg)) as i64;
+                    ctx.exiger_geste().and_then(|p| ctx.aide_qui_change(&p, "reseau.public", &json!({ "Index": index }), 60_000)).map(|_| {
+                        definitif(&mut log, "Réseau passé en Public", "Réseau passé en Public (partage et découverte du PC coupés)".into(),
+                            "Paramètres de Windows, Réseau et Internet, Ethernet ou Wi-Fi : choisir la connexion, puis « Privé » dans « Type de profil réseau ».");
+                    })
+                }
                 Geste::Ouvrir | Geste::ChangerDns | Geste::Partages => Ok(()),
             };
             FinGeste::Audit { act: Box::new(act), titre, r: r.map(|_| log) }

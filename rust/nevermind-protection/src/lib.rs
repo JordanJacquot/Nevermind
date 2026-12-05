@@ -485,7 +485,10 @@ impl BlocProtection {
             Sorte::ReactiverUac => effets.ajouter(Effet::Signal {
                 nom: "registre-ecrire".into(),
                 donnees: json!({ "Path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "Name": "EnableLUA",
-                    "Value": 1, "Kind": "DWord", "titre": titre }),
+                    "Value": 1, "Kind": "DWord", "titre": titre,
+                    // (un changement définitif, sans sauvegarde : l'Aide ne recoupe jamais le contrôle des comptes)
+                    "Definitif": { "Quoi": "Contrôle des comptes d'utilisateur réactivé",
+                        "Retour": "Panneau de configuration, Comptes d'utilisateurs, « Modifier les paramètres de contrôle de compte d'utilisateur ». Il protège ton PC : mieux vaut le laisser allumé." } }),
             }),
             Sorte::OuvrirFichier(f) => {
                 if let Some(s) = &sys {

@@ -168,6 +168,12 @@ impl Lance for PresentMonLance {
         let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(c.try_wait(), Ok(None)) {
             let _ = c.kill();
+            // (TerminateProcess n'attend pas : sa session de mesure reste prise tant qu'il n'est pas vraiment fini, et
+            //  le PresentMon suivant, lancé tout de suite, la trouvait encore ouverte. 1 s au plus)
+            let limite = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < limite && matches!(c.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }
