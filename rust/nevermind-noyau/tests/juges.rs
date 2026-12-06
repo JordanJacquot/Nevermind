@@ -410,6 +410,29 @@ fn veille_des_fps() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Audit du 06/12 : la règle des deux refus, commune à la mesure des FPS et à la trace réseau de « Lag en ligne ».
+/// Un refus seul ne fait pas guetter le jeu ; les deux mesures qui refusent dans la même partie comptent une fois ;
+/// un refus pendant qu'un autre jeu guetté est ouvert ne compte pas ; le second refus, à une autre partie, le fait guetter.
+#[test]
+fn deux_refus_de_suite_pour_guetter_un_jeu() {
+    let d = dossier("deux-refus");
+    let ctx = contexte(&d);
+    let guette = |ctx: &nevermind_noyau::Contexte| ctx.fps_veille_jeux().contains(&"jeu.exe".to_string());
+    // Autre jeu guetté (bf6, connu d'office) ouvert : pas retenu
+    ctx.refus_anti_triche("Jeu", 10, &["Jeu".into(), "bf6".into()]);
+    assert_eq!(ctx.reglage(aide::FPS_REFUS), None);
+    // Première partie : la mesure des FPS et la trace refusent, compté une fois
+    ctx.refus_anti_triche("jeu.exe", 11, &["Jeu".into()]);
+    ctx.refus_anti_triche("Jeu", 11, &["Jeu".into()]);
+    assert!(!guette(&ctx), "guetté dès la première partie");
+    assert_eq!(ctx.reglage(aide::FPS_REFUS), Some(json!({ "jeu.exe": 1 })));
+    // Seconde partie : guetté, le compteur est remis à zéro
+    ctx.refus_anti_triche("Jeu", 12, &["Jeu".into()]);
+    assert!(guette(&ctx), "pas guetté au second refus");
+    assert_eq!(ctx.reglage(aide::FPS_REFUS), Some(json!({})));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Invoke-Aide contre une fausse Aide sur le vrai canal (celui de la copie d'essai)
 #[test]
 fn invoke_aide_fausse_aide() {

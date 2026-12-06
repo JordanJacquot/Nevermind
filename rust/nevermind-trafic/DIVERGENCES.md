@@ -42,7 +42,7 @@ Chaque différence est voulue, avec sa preuve. Tout le reste est vérifié par l
 10. **Les questions, bulles et écritures** passent par des signaux (le noyau n'a pas d'effet pour elles) :
     `question` (signal commun), `notification` (bulle de Windows), `historique` (signal commun),
     `sauvegarde-appliquer` (Set-Reg / Set-ServiceOff notés pour « Revenir en arrière »), `analyse-demandee`
-    (analyse Defender), `veille-jeu-ajouter`. Voir le rapport.
+    (analyse Defender). Voir le rapport.
 
 ## Windows
 
@@ -72,8 +72,10 @@ Stop-ProgrammeChemin ferme d'abord lui-même les processus permis, puis demande 
   Ce bloc envoie « mesure-lag » {en_cours} au début et à la fin de chaque mesure du lag (`$script:LagSession`).
 - `flux.demarrer`, `flux.lire`, `flux.arreter` : comme Start-FluxReseau, Get-FluxReseau, Stop-FluxReseau, après
   Test-MesuresAide et sans demande de Windows (avant : `ctx.aide`, qui pouvait montrer la demande de Windows en
-  pleine partie). Le refus d'un anti-triche est reconnu comme Test-FpsRefus (accès refusé), et le jeu est ajouté à la
-  veille tout de suite (Add-FpsVeilleJeu, même ordre au journal), le signal `veille-jeu-ajouter` restant pour l'hôte.
+  pleine partie). Le refus d'un anti-triche est reconnu comme Test-FpsRefus (accès refusé), et le refus est compté
+  avec ceux de la mesure des FPS (`Contexte::refus_anti_triche` du noyau) : le jeu n'est guetté qu'au second refus de
+  suite, sur deux parties, et pas si un autre jeu guetté est ouvert (audit du 06/12 ; PowerShell le guettait au premier).
+  Le signal `veille-jeu-ajouter` n'existe plus.
 
 ## Ce que l'Aide rend des autres comptes (second audit du 09/11, essai réel du 10/11)
 - `trafic.tcp` rend toutes les connexions, comme la version PowerShell (cette liste, tout compte la lit lui-même, et

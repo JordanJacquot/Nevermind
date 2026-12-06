@@ -164,10 +164,12 @@ fn note_lancement(dossier: &Path, texte: &str) {
 
 /// Une ligne au journal, depuis le fil de la fenêtre ou un protocole (sans le contexte, qui vit avec les blocs).
 fn journal_dans(dossier: &Path, texte: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dossier.join("journal.txt")) {
-        let _ = write!(f, "{} {texte}\r\n", nevermind_noyau::contexte::horodatage());
-    }
+    // (par le noyau : au-delà de 1 Mo, le journal est mis de côté, même pendant que Nevermind tourne)
+    let _ = nevermind_noyau::journal::ajouter(
+        &dossier.join("journal.txt"),
+        &nevermind_noyau::contexte::horodatage(),
+        texte,
+    );
 }
 
 /// Le dossier des données de la suite, où va `WebView2-Tauri\Nevermind` : pour une copie gérée, celui qui contient le

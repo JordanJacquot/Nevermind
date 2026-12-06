@@ -484,3 +484,56 @@ fn session_encore_prise_relance_une_fois() {
     let lu = demander(&s, &etat, "fps.lire", &Value::Null)["r"].as_str().unwrap().to_string();
     assert!(lu.contains("#ERR") && lu.contains("#FIN"), "{lu}");
 }
+
+/// Audit du 06/12 : en veille avant un jeu, « session déjà ouverte » perdait la relance (elle n'avait lieu qu'à la
+/// lecture d'une mesure rattachée) et la veille ne repartait qu'à la demande suivante, 30 s plus tard, sans second
+/// essai, sans jamais fermer la session. L'entretien de l'Aide la relance aussitôt ; un jeu lancé ensuite s'y
+/// rattache. Au second refus : la session est fermée et Nevermind l'apprend à sa demande de veille suivante.
+#[test]
+fn veille_session_encore_prise_relancee_aussitot() {
+    let mut s = FauxSysteme::new().avec_compte_par_defaut(ELODIE);
+    s.processus.push(p(4242, r"C:\Jeux\BF6\bf6.exe", ELODIE));
+    let etat = etat_aide();
+    let fps = &etat.mesures.fps;
+    let refus = "PresentMon: a session named X already exists.          Use --session_name with a different name to start a new session.";
+    let parler = |s: &FauxSysteme, sortie: SortiePm| {
+        let rappel = s.mesures.lock().unwrap().rappel_pm.clone().unwrap();
+        rappel(sortie);
+    };
+    let lancements = |s: &FauxSysteme| s.mesures.lock().unwrap().lancements.clone();
+    assert_eq!(demander(&s, &etat, "fps.veiller", &json!({ "Noms": ["bf6.exe"] }))["r"], "ok");
+    assert!(!fps.relance_due());
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    // La relance attend l'entretien (boucle de l'Aide), pas la demande de veille suivante
+    assert!(fps.relance_due());
+    fps.entretenir(&s);
+    assert!(!fps.relance_due());
+    let l = lancements(&s);
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(l[1].starts_with("--process_name \"bf6.exe\" "), "{l:?}");
+    // La veille relancée est bien là : la même demande de veille ne relance rien, et le jeu s'y rattache
+    assert_eq!(demander(&s, &etat, "fps.veiller", &json!({ "Noms": ["bf6.exe"] }))["r"], "ok");
+    assert_eq!(lancements(&s).len(), 2);
+    assert_eq!(demander(&s, &etat, "fps.demarrer", &json!({ "Pid": 4242 }))["r"], "rattachee");
+    assert_eq!(demander(&s, &etat, "fps.arreter", &Value::Null)["r"], "ok");
+
+    // Deux refus de suite en veille : la session est fermée, l'échec dit une fois, puis une veille neuve
+    let n = lancements(&s).len();
+    assert_eq!(demander(&s, &etat, "fps.veiller", &json!({ "Noms": ["bf6.exe"] }))["r"], "ok");
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    fps.entretenir(&s);
+    parler(&s, SortiePm::Erreur(refus.into()));
+    parler(&s, SortiePm::Fin);
+    assert!(fps.relance_due());
+    fps.entretenir(&s);
+    assert!(!fps.relance_due());
+    let l = lancements(&s);
+    assert_eq!(l.len(), n + 3, "{l:?}");
+    assert!(l.last().unwrap().starts_with("--terminate_existing_session "), "{l:?}");
+    let r = demander(&s, &etat, "fps.veiller", &json!({ "Noms": ["bf6.exe"] }));
+    assert!(r["e"].as_str().unwrap_or_default().contains("veille relancée"), "{r}");
+    assert!(lancements(&s).last().unwrap().starts_with("--process_name \"bf6.exe\" "));
+    assert_eq!(demander(&s, &etat, "fps.veiller", &json!({ "Noms": ["bf6.exe"] }))["r"], "ok");
+}

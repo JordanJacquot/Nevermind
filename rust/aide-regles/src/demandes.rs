@@ -333,8 +333,14 @@ pub fn verifier(action: &str, p: &Value, pc: &dyn Pc) -> Result<Demande, String>
         }
         // (audit du 28/11) Jamais la priorité d'un antivirus inscrit au Centre de sécurité, même hors de la liste des
         // programmes connus : un autre programme du compte pourrait sinon le ralentir par l'Aide
+        // (audit du 06/12 : le programme déclaré au Centre de sécurité n'est souvent qu'un petit programme de liaison ;
+        //  tout programme du même dossier, le moteur et l'interface compris, est refusé aussi, comme pour la fermeture)
         if let Some(exe) = r.priorite_de(&cle)
-            && pc.antivirus().iter().any(|av| texte::egal(texte::nom_fichier(av), exe))
+            && pc.antivirus().iter().any(|av| {
+                texte::egal(texte::nom_fichier(av), exe)
+                    || dossiers::dossier_antivirus(av, &pc.dossiers().windows)
+                        .is_some_and(|d| pc.fichier_existe(&format!("{d}\\{exe}")))
+            })
         {
             return Err(format!("Demande refusée : {exe} est un programme de ton antivirus."));
         }

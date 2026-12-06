@@ -38,7 +38,7 @@ use systeme::{Compteur, EtatCompteur, Programme, Systeme};
 /// Les jeux dont l'anti-triche refuse une mesure démarrée après eux, connus d'avance ($FpsVeilleConnus)
 const VEILLE_CONNUS: [&str; 1] = ["bf6.exe"];
 /// Réglage : les jeux qui ont refusé une mesure une fois (programme, nombre de refus de suite)
-const REFUS: &str = "FpsRefus";
+const REFUS: &str = nevermind_noyau::aide::FPS_REFUS;
 /// La page des gestes automatiques du mode jeu, dans « Attends la fin de « Début de partie » (Mode jeu) »
 const PAGE: &str = "Mode jeu";
 /// La clé du travail de fond du mode jeu, et son attente (lot I)
@@ -131,6 +131,8 @@ pub struct BlocPerf {
     veille_etat: String,
     /// `$script:FluxVeille` : la trace réseau a été mise en veille (un jeu guetté est installé)
     flux_veille: bool,
+    /// La mesure des FPS a été mise en veille (un jeu guetté est installé ; audit du 06/12)
+    fps_veille: bool,
     /// `$script:LagSession` : une mesure du lag tourne (signal « mesure-lag » du bloc trafic, test rapide compris)
     lag_en_cours: bool,
     ext: Map<String, Value>,
@@ -448,6 +450,7 @@ impl BlocPerf {
     fn fin_partie(&mut self, ctx: &Contexte, effets: &mut Effets) {
         self.fps_a_reprendre = false;
         let Some(s) = self.session.take() else { return };
+        ctx.refus_partie_finie();
         if self.cible.as_ref().is_some_and(|c| c.pid == s.pid) {
             self.arreter_cible(ctx, false);
         }
@@ -527,7 +530,8 @@ impl BlocPerf {
     /// déjà (`[AideClient]::Joignable(1)`, puis `[AideClient]::Texte` : jamais de réveil ni de demande de Windows).
     /// Pas pour un jeu guetté déjà ouvert : la veille serait relancée sans lui.
     fn veille(&mut self, ctx: &Contexte, progs: &[Programme]) {
-        let fps = Self::mesure_fps(ctx) && self.cible.is_none();
+        let fps_voulue = Self::mesure_fps(ctx) && self.cible.is_none();
+        let fps = self.fps_veille_utile(ctx, fps_voulue);
         let flux_voulue = Self::reglage_vrai(ctx, "LagMeasure", true) && !self.lag_en_cours;
         let flux = self.flux_veille_utile(ctx, flux_voulue);
         if !(fps || flux) {
@@ -548,7 +552,10 @@ impl BlocPerf {
         }
         // (lot G : l'Aide pas prête, en pause après une absence de réponse, ne compte pas pour les 30 s : la veille
         //  est redemandée au passage suivant, 5 s plus tard, et repart dès que l'Aide répond de nouveau)
-        if !ctx.aide_prete() {
+        // (06/12 : une Aide arrêtée, par exemple par la mise à jour de Nevermind que fait Mindset, est relancée par sa
+        //  tâche dans un fil à part, au plus une fois par minute ; avant, rien ne la relançait hors d'une partie ou
+        //  d'un geste, et aucun jeu n'était guetté. `mesures_aide` : comme `aide_prete` quand elle écoute)
+        if !ctx.mesures_aide() {
             return;
         }
         self.veille_demande = Some(t);
@@ -563,8 +570,11 @@ impl BlocPerf {
             erreurs.push(format!("trace réseau : {e}"));
         }
         // (l'Aide pas jointe, ou un arrêt partait encore : la veille est redemandée au passage suivant ; lot I)
+        // (audit du 06/12 : ce passage a lieu 1 s plus tard, pas 5 s : la fin d'une partie arrête la mesure, et cet
+        //  arrêt peut prendre plus de 1 s côté Aide ; un jeu à anti-triche lancé juste après trouvait la veille coupée)
         if a_refaire {
             self.veille_demande = None;
+            self.proch_detection = self.proch_detection.min(t + 1.0);
         }
         let quoi: Vec<&str> = [(fps, "FPS"), (flux, "trace réseau")].iter().filter(|x| x.0).map(|x| x.1).collect();
         let etat = if erreurs.is_empty() {
@@ -582,11 +592,7 @@ impl BlocPerf {
     /// pendant les téléchargements ; seulement si un des jeux guettés est installé. Sinon, celle déjà lancée (jeu
     /// désinstallé, mesure du lag coupée) est arrêtée (Stop-FluxVeille).
     fn flux_veille_utile(&mut self, ctx: &Contexte, voulue: bool) -> bool {
-        let utile = voulue
-            && Self::veille_jeux(ctx).iter().any(|n| {
-                let base = n.strip_suffix(".exe").unwrap_or(n);
-                self.index.contains_key(&texte::minuscules(base))
-            });
+        let utile = voulue && self.guette_installe(ctx);
         if utile {
             self.flux_veille = true;
         } else if self.flux_veille && !self.lag_en_cours {
@@ -598,38 +604,39 @@ impl BlocPerf {
         utile
     }
 
+    /// Un des jeux guettés est installé (dans la liste des jeux trouvés)
+    fn guette_installe(&self, ctx: &Contexte) -> bool {
+        Self::veille_jeux(ctx).iter().any(|n| {
+            let base = n.strip_suffix(".exe").unwrap_or(n);
+            self.index.contains_key(&texte::minuscules(base))
+        })
+    }
+
+    /// Audit du 06/12 : la veille de la mesure des FPS (PresentMon en administrateur) suit la même règle que celle de
+    /// la trace réseau : seulement si un des jeux guettés est installé (bf6.exe était guetté d'office, même chez qui
+    /// n'a pas BF6). Celle déjà lancée (jeu désinstallé) est arrêtée.
+    fn fps_veille_utile(&mut self, ctx: &Contexte, voulue: bool) -> bool {
+        if !voulue {
+            return false;
+        }
+        let utile = self.guette_installe(ctx);
+        if utile {
+            self.fps_veille = true;
+        } else if self.fps_veille {
+            self.fps_veille = false;
+            ctx.journal("Mesure des FPS : veille arrêtée (aucun jeu guetté installé)");
+            ctx.arreter_mesure(Mesure::Fps);
+        }
+        utile
+    }
+
     /// Un jeu a refusé une mesure démarrée après lui (« accès refusé ») : guetté avant son lancement seulement au second
     /// refus de suite (audit du 28/11 : un seul refus, venu sans doute de l'anti-triche d'un autre jeu qui démarrait,
     /// marquait pour toujours un jeu mesuré sans problème 79 fois). Pas compté si un autre jeu guetté est ouvert.
-    fn refus_anti_triche(&mut self, ctx: &Contexte, exe: &str, veille: &[String]) {
-        let progs = self.programmes();
-        let autre = veille
-            .iter()
-            .find(|n| !texte::egal(n, exe) && progs.iter().any(|p| texte::egal(&format!("{}.exe", p.nom), n)));
-        if let Some(autre) = autre {
-            ctx.journal(&format!("Mesure des FPS : refus pour {exe} pendant que {autre} est ouvert, pas retenu"));
-            return;
-        }
-        let mut refus = match ctx.reglage(REFUS) {
-            Some(Value::Object(m)) => m,
-            _ => serde_json::Map::new(),
-        };
-        let n = refus.get(exe).and_then(Value::as_u64).unwrap_or(0) + 1;
-        if n >= 2 {
-            refus.remove(exe);
-            let mut l = liste(ctx.reglage("FpsVeille").as_ref());
-            l.push(json!(exe));
-            let _ = ctx.ecrire_reglage("FpsVeille", Value::Array(l), false);
-            ctx.journal(&format!(
-                "Mesure des FPS : {exe} refuse une mesure démarrée après lui, elle sera lancée avant lui la prochaine fois"
-            ));
-        } else {
-            refus.insert(exe.to_string(), json!(n));
-            ctx.journal(&format!(
-                "Mesure des FPS : {exe} a refusé la mesure une fois ; s'il refuse encore à la prochaine partie, elle sera lancée avant lui"
-            ));
-        }
-        let _ = ctx.ecrire_reglage(REFUS, Value::Object(refus), false);
+    /// (la règle est dans le noyau, commune avec la trace réseau de « Lag en ligne » : audit du 06/12)
+    fn refus_anti_triche(&mut self, ctx: &Contexte, exe: &str, pid: u32) {
+        let ouverts: Vec<String> = self.programmes().into_iter().map(|p| p.nom).collect();
+        ctx.refus_anti_triche(exe, pid, &ouverts);
     }
 
     /// Une partie mesurée avec des images : son refus d'avant ne compte plus (il en faut deux de suite)
@@ -870,7 +877,7 @@ impl BlocPerf {
             lire_procs = c.ticks % 20 == 0;
         }
         if let Some(e) = refus_a_noter {
-            self.refus_anti_triche(ctx, &e, &veille);
+            self.refus_anti_triche(ctx, &e, pid);
         }
         if lire_sys {
             // (un relevé frais, au lieu de la dernière mesure en direct, peut-être vieille de 10 s)

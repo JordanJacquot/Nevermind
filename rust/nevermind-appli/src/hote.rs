@@ -801,8 +801,6 @@ impl Hote {
                             }
                             continue;
                         }
-                        // (fait ici, puis passé aux blocs aussi)
-                        "veille-jeu-ajouter" => refaire |= self.signal_commun(&nom, &donnees, ecran),
                         _ => {}
                     }
                     if profondeur >= 8 {

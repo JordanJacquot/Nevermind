@@ -232,6 +232,13 @@
 
   // ---------------------------------------------------------------- l'état
   const ecran = document.getElementById('ecran'), haut = document.getElementById('haut');
+  // (audit du 06/12 : un « onerror » écrit dans le HTML est du script en ligne, refusé par la CSP ; l'image cassée
+  //  n'était pas retirée. Un seul écouteur, en capture : l'image marquée « data-repli » est retirée, ou son cadre)
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.dataset.repli) return;
+    if (img.dataset.repli === 'cadre') img.parentNode?.remove(); else img.remove();
+  }, true);
   let E = { app: { nom: '' }, accueil: { tuiles: [], ronds: [] }, pages: {} };
   const nav = { ecran: 'accueil', onglets: {}, sel: 0 };   // onglets : les pastilles choisies, par page
   let enAttente = false;    // un nouvel état arrivé pendant qu'on tape dans un champ
@@ -375,7 +382,7 @@
     // Sans 3D : les tuiles à plat
     ecran.innerHTML = `<div class="accueil${anime ? ' entree' : ''}"><div class="nom-sel" id="nomSel"></div>
       <div class="rangee">${t.map((x, i) => `<button type="button" class="tuile f${urlSure(x.fond) ? ' avec-fond' : ''}" data-k="t:${esc(x.id)}" data-tuile="${i}" style="--a:${couleur(x.couleur)}${urlSure(x.fond) ? `;--fond:url('${urlSure(x.fond)}')` : ''}" aria-label="${esc(x.nom)}">
-        ${x.gros != null ? `${imagePack(x.id) ? `<span class="ico"><img class="pack" src="${imagePack(x.id)}" alt="" onerror="this.remove()"></span>` : ''}<span class="gros">${esc(x.gros)}${x.petit ? `<small>${esc(x.petit)}</small>` : ''}</span>` : (urlSure(x.image) || imagePack(x.id) ? `<span class="ico"><img${urlSure(x.image) ? '' : ' class="pack"'} src="${urlSure(x.image) || imagePack(x.id)}" alt="" onerror="this.remove()"></span>` : `<span class="ico">${ico(x.icone, 1.8)}</span>`)}<b>${esc(x.nom)}</b><span class="sous">${esc(x.sous)}</span></button>`).join('')}</div></div>`;
+        ${x.gros != null ? `${imagePack(x.id) ? `<span class="ico"><img class="pack" src="${imagePack(x.id)}" alt="" data-repli="image"></span>` : ''}<span class="gros">${esc(x.gros)}${x.petit ? `<small>${esc(x.petit)}</small>` : ''}</span>` : (urlSure(x.image) || imagePack(x.id) ? `<span class="ico"><img${urlSure(x.image) ? '' : ' class="pack"'} src="${urlSure(x.image) || imagePack(x.id)}" alt="" data-repli="image"></span>` : `<span class="ico">${ico(x.icone, 1.8)}</span>`)}<b>${esc(x.nom)}</b><span class="sous">${esc(x.sous)}</span></button>`).join('')}</div></div>`;
     const cible = ecran.querySelector(`[data-tuile="${sel}"]`) || ecran.querySelector('.tuile');
     cible?.focus({ preventScroll: true }); cible?.scrollIntoView({ block: 'nearest', inline: 'center' });
     nomSel(sel);
@@ -450,7 +457,7 @@
       }
       case 'ligne': {
         const interne = b.bascule || b.bascules?.length || b.bouton || b.case || b.boutons?.length;
-        const img = urlSure(b.image) ? `<span class="ic img"><img src="${urlSure(b.image)}" alt="" onerror="this.remove()"></span>` : icone(b.icone, b.couleur);
+        const img = urlSure(b.image) ? `<span class="ic img"><img src="${urlSure(b.image)}" alt="" data-repli="image"></span>` : icone(b.icone, b.couleur);
         const debut = `${b.case ? caseC(b.case.id, b.case.oui, b.case.valeur) : ''}${b.quand ? `<span class="quand"><b>${esc(b.quand[0])}</b>${esc(b.quand[1] || '')}</span>` : ''}${img}`;
         const milieu = `<span class="txt"><b>${esc(b.texte)}</b>${note}</span>`;
         const fin = `${b.barre != null ? barre(b.barre, b.ton) : ''}${etiq(b.etiquette, b.ton)}${b.valeur != null && b.valeur !== '' ? `<span class="v${b.ton ? ` ${esc(b.ton)}` : ''}">${esc(b.valeur)}</span>` : ''}${b.bascule ? bascule(b.bascule.id, b.bascule.oui) : ''}${(b.bascules || []).map((x) => `<span class="bascule-l">${esc(x.texte)}${bascule(x.id, x.oui)}</span>`).join('')}${b.bouton ? btn(b.bouton, ' petit') : ''}`;
@@ -503,7 +510,7 @@
       case 'liste': return `<ul class="puces${b.ton ? ` ${esc(b.ton)}` : ''}">${(b.elements || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
       case 'image': {
         const u = urlSure(b.url); if (!u) return '';
-        return `<figure class="image"><img src="${u}" alt="" onerror="this.parentNode.remove()" style="max-height:${borne(+b.hauteur || 260, 60, 600)}px">${b.legende ? `<figcaption>${esc(b.legende)}</figcaption>` : ''}</figure>`;
+        return `<figure class="image"><img src="${u}" alt="" data-repli="cadre" style="max-height:${borne(+b.hauteur || 260, 60, 600)}px">${b.legende ? `<figcaption>${esc(b.legende)}</figcaption>` : ''}</figure>`;
       }
       case 'courbe': {
         const pts = (b.points || []).map(Number).filter((v) => isFinite(v));
@@ -520,7 +527,7 @@
       case 'grille': return `<div class="grille">${(b.elements || []).map((x) => {
         const u = urlSure(x.image), lettre = esc(String(x.titre || '?').trim().charAt(0).toUpperCase());
         return `<button type="button" class="carte-g plaque f" data-k="g:${esc(x.id)}" data-action="${esc(x.id)}" style="--a:${couleur(x.couleur)}">
-          <span class="jaquette">${u ? `<img src="${u}" alt="" loading="lazy" onerror="this.remove()">` : ''}<i>${lettre}</i>${x.marque ? `<em>${esc(x.marque)}</em>` : ''}</span>
+          <span class="jaquette">${u ? `<img src="${u}" alt="" loading="lazy" data-repli="image">` : ''}<i>${lettre}</i>${x.marque ? `<em>${esc(x.marque)}</em>` : ''}</span>
           <b>${esc(x.titre)}</b><span>${esc(x.sous)}</span></button>`;
       }).join('')}</div>`;
       case 'chiffres': return `<div class="chiffres">${(b.elements || []).map((x) => `<div class="chiffre plaque"><span>${esc(x.titre)}</span><b class="${x.ton ? esc(x.ton) : ''}">${esc(x.valeur)}${x.unite ? `<small>${esc(x.unite)}</small>` : ''}</b></div>`).join('')}</div>`;

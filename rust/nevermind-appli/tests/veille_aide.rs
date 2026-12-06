@@ -106,8 +106,7 @@ impl Systeme for FauxReseau {
     }
 }
 
-/// Ce que fait l'hôte des signaux qui comptent ici : partie et mesure du lag entre les deux blocs, jeu ajouté à la
-/// veille (hote_communs.rs : `ajouter_fps_veille`)
+/// Ce que fait l'hôte des signaux qui comptent ici : partie et mesure du lag entre les deux blocs
 fn router(perf: &mut BlocPerf, trafic: &mut BlocTrafic, ctx: &Contexte, e: Effets) {
     let mut file: Vec<Effet> = e.0;
     while !file.is_empty() {
@@ -117,7 +116,6 @@ fn router(perf: &mut BlocPerf, trafic: &mut BlocTrafic, ctx: &Contexte, e: Effet
                 match nom.as_str() {
                     "partie-commencee" | "partie-finie" => trafic.signal(ctx, &nom, &donnees, &mut suite),
                     "mesure-lag" => perf.signal(ctx, &nom, &donnees, &mut suite),
-                    "veille-jeu-ajouter" => ctx.ajouter_fps_veille(&texte(&donnees["Processus"])),
                     _ => {}
                 }
             }
@@ -292,10 +290,39 @@ fn rejouer(c: &Value, n: usize) -> Option<String> {
             json!({ "a": d["a"], "p": p })
         })
         .collect();
+    // (divergence voulue, audits du 28/11 et du 06/12 : un jeu n'est guetté qu'au second refus de suite, sur deux
+    //  parties ; PowerShell le guettait au premier. Un jeu que PowerShell guettait après un seul refus n'est donc pas
+    //  attendu dans les demandes de veille, ni la ligne du journal qui l'annonce, ni dans FpsVeille)
+    let marque = " refuse une mesure démarrée après lui";
+    let guettes_ps: Vec<String> = liste(&c["journal"])
+        .iter()
+        .map(texte)
+        .filter_map(|l| l.split_once(marque).and_then(|(a, _)| a.rsplit(' ').next().map(str::to_string)))
+        .collect();
     let attendu: Vec<Value> = liste(&c["demandes"])
         .iter()
-        .map(|d| json!({ "a": d["a"], "p": if d["p"].is_null() { json!({}) } else { d["p"].clone() } }))
+        .map(|d| {
+            let mut p = if d["p"].is_null() { json!({}) } else { d["p"].clone() };
+            if let Some(Value::Array(noms)) = p.get_mut("Noms") {
+                noms.retain(|n| !guettes_ps.contains(&texte(n)));
+            }
+            json!({ "a": d["a"], "p": p })
+        })
         .collect();
+    // (divergence voulue, audit du 06/12 : la veille des FPS, comme celle de la trace réseau, seulement si un jeu guetté
+    //  est installé ; arrêtée quand il est désinstallé. PowerShell guettait bf6.exe même sans BF6)
+    let attendu: Vec<Value> = match nom.as_str() {
+        "aucun jeu guetté installé" => attendu.into_iter().filter(|d| d["a"] != "fps.veiller").collect(),
+        "BF6 désinstallé pendant la veille" => {
+            let mut l: Vec<Value> = attendu.into_iter().filter(|d| d["a"] != "fps.veiller").collect();
+            let premier = json!({ "a": "fps.veiller", "p": { "Noms": ["bf6.exe", "fc27.exe", "fc27_trial.exe"] } });
+            l.insert(0, premier);
+            let i = l.iter().position(|d| d["a"] == "flux.arreter").unwrap_or(l.len());
+            l.insert(i, json!({ "a": "fps.arreter", "p": {} }));
+            l
+        }
+        _ => attendu,
+    };
     let court =
         |l: &[Value]| l.iter().map(|d| format!("{} {}", texte(&d["a"]), d["p"])).collect::<Vec<_>>().join(" | ");
     if demandes != attendu {
@@ -312,9 +339,13 @@ fn rejouer(c: &Value, n: usize) -> Option<String> {
         .lines()
         .map(|l| l.split_once(' ').map(|x| x.1).unwrap_or("").to_string())
         .collect();
-    let ps: Vec<String> = liste(&c["journal"]).iter().map(texte).collect();
+    let ps: Vec<String> = liste(&c["journal"]).iter().map(texte).filter(|l| !l.contains(marque)).collect();
     let (rv, ra) = lignes(&journal, &jeux);
-    let (pv, pa) = lignes(&ps, &jeux);
+    let (mut pv, pa) = lignes(&ps, &jeux);
+    // (la même divergence : sans jeu guetté installé, pas de « en veille » pour les FPS seules)
+    if nom == "aucun jeu guetté installé" || nom == "BF6 désinstallé pendant la veille" {
+        pv.retain(|l| !l.ends_with(" (FPS)"));
+    }
     if rv != pv {
         return Some(format!("{nom} : état de la veille au journal\n  Rust : {rv:?}\n  PS   : {pv:?}"));
     }
@@ -324,7 +355,9 @@ fn rejouer(c: &Value, n: usize) -> Option<String> {
 
     // Les jeux guettés, les parties enregistrées
     let veille = liste(&ctx.reglage("FpsVeille").unwrap_or(Value::Null));
-    if veille != liste(&c["fpsVeille"]) {
+    let veille_ps: Vec<Value> =
+        liste(&c["fpsVeille"]).into_iter().filter(|v| !guettes_ps.contains(&texte(v))).collect();
+    if veille != veille_ps {
         return Some(format!("{nom} : FpsVeille {veille:?} au lieu de {:?}", c["fpsVeille"]));
     }
     let parties = match std::fs::read_to_string(ctx.donnees.join("fps.json")) {

@@ -128,3 +128,7 @@ FpsOverlayStyle, FpsOverlayCorner) et fiche d'une partie : bloc jeux ; ce bloc r
 - (13/11) Mesures en direct pendant un jeu : Nevermind affiché dans Mindset (fenêtre enfant de celle de Mindset, au
   premier plan) compte comme « Nevermind devant » (`devant()` cherche une fenêtre de Nevermind dans celle du premier
   plan). Avant, jeu ouvert, les mesures s'arrêtaient dans Mindset : processeur « ... ».
+- (06/12) Veille avant les jeux à anti-triche : la mesure des FPS n'est mise en veille que si un des jeux guettés est
+  installé (même règle que la trace réseau), et arrêtée s'il est désinstallé. PowerShell guettait bf6.exe même sans BF6.
+  Un jeu n'est guetté qu'au second refus de suite, sur deux parties, que le refus vienne de la mesure des FPS ou de la
+  trace réseau (règle commune du noyau, `Contexte::refus_anti_triche`) ; PowerShell le guettait au premier.

@@ -21,6 +21,26 @@ fn rendu_des_dalles() -> String {
     js[debut..debut + fin].to_string()
 }
 
+/// Audit du 06/12 : la CSP (`script-src 'self'`) refuse tout gestionnaire écrit dans le HTML (`onerror="..."`) ; une
+/// jaquette absente restait une image cassée. Aucun dans l'interface ; le repli passe par l'écouteur de kit.js.
+#[test]
+fn aucun_gestionnaire_ecrit_dans_le_html() {
+    let dossier = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for f in std::fs::read_dir(&dossier).unwrap().flatten() {
+        let p = f.path();
+        if !p.extension().is_some_and(|x| x == "js" || x == "html") {
+            continue;
+        }
+        let t = std::fs::read_to_string(&p).unwrap();
+        for motif in [" onerror=\"", " onload=\"", " onclick=\"", " oninput=\"", " onchange=\""] {
+            assert!(!t.contains(motif), "{} : « {} » refusé par la CSP", p.display(), motif.trim());
+        }
+    }
+    let js = lire("kit.js");
+    assert!(js.contains("document.addEventListener('error'"), "kit.js : l'écouteur des images cassées a disparu");
+    assert!(js.contains("data-repli=\"cadre\"") && js.contains("data-repli=\"image\""));
+}
+
 /// Une règle de kit.css (le texte entre `{` et `}` du sélecteur donné tel quel), sans espaces autour
 fn regle(css: &str, selecteur: &str) -> String {
     let debut = css.find(&format!("{selecteur} {{")).unwrap_or_else(|| panic!("kit.css : « {selecteur} » a disparu"));

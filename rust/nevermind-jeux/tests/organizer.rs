@@ -247,6 +247,26 @@ impl Bureau for Faux {
 }
 
 /// L'ordre des « rendre » qui se suivent ne compte pas (PowerShell les rend dans l'ordre d'une table).
+/// Divergence voulue (audit du 06/12) : le journal ne dit plus le nom des personnages ni le titre des fenêtres. Les
+/// lignes de PowerShell sont ramenées à ce qu'écrit Rust (« pid 1001 », « connexion pid 1002 »), « titre vu » retirée.
+fn sans_noms(l: &str) -> Option<String> {
+    if l.starts_with("journal Organizer : titre vu ") {
+        return None;
+    }
+    let Some((debut, liste)) = l.split_once(" fenêtre(s) Dofus : ").filter(|(d, _)| d.starts_with("journal Organizer"))
+    else {
+        return Some(l.to_string());
+    };
+    let vus: Vec<String> = liste
+        .split(", ")
+        .map(|x| {
+            let pid = x.rfind("pid ").map_or(x, |i| &x[i..]);
+            if x.starts_with("connexion") { format!("connexion {pid}") } else { pid.to_string() }
+        })
+        .collect();
+    Some(format!("{debut} fenêtre(s) Dofus : {}", vus.join(", ")))
+}
+
 fn canon(v: &[String]) -> Vec<String> {
     let mut o: Vec<String> = Vec::new();
     let mut i = 0;
@@ -305,7 +325,7 @@ fn rejouer(sc: &Value) -> Result<(), String> {
         v.demarrer(&mut b);
     }
     let comparer = |b: &mut Faux, i: usize, quoi: &str| -> Result<(), String> {
-        let a = canon(&attendu(i));
+        let a = canon(&attendu(i).iter().filter_map(|l| sans_noms(l)).collect::<Vec<_>>());
         let r = canon(&std::mem::take(&mut b.ev));
         if a != r {
             return Err(format!("étape {i} ({quoi}) :\n  PowerShell : {a:?}\n  Rust :       {r:?}"));

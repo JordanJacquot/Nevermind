@@ -164,13 +164,6 @@ impl Hote {
                 self.notifier(d);
                 false
             }
-            "veille-jeu-ajouter" => {
-                let p = texte(d, "Processus");
-                if !p.is_empty() {
-                    self.ctx.ajouter_fps_veille(&p);
-                }
-                false
-            }
             _ => false,
         }
     }

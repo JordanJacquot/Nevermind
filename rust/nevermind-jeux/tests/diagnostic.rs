@@ -56,6 +56,8 @@ struct Essai {
     ctx: Arc<Contexte>,
     dossier: PathBuf,
     aide: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Ce que la fausse Aide rend à « processus.fermer » (le nombre de programmes fermés)
+    reponse_fermer: Arc<Mutex<Value>>,
 }
 
 impl Essai {
@@ -77,18 +79,20 @@ impl Essai {
         let ctx = if partage { ctx.partage() } else { Arc::new(ctx) };
         let aide = Arc::new(Mutex::new(Vec::new()));
         let a = aide.clone();
+        let reponse_fermer = Arc::new(Mutex::new(json!(1)));
+        let r = reponse_fermer.clone();
         ctx.fausse_aide(Arc::new(move |action: &str, p: &Value| {
             a.lock().unwrap().push((action.to_string(), p.clone()));
             // (contexte partagé : l'Aide met un instant à répondre, comme en vrai)
             if partage {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Ok(json!(1))
+            Ok(if action == "processus.fermer" { r.lock().unwrap().clone() } else { json!(1) })
         }));
         let mut b = BlocJeux::avec(Arc::new(SystemeEssai::default()));
         let mut e = Effets::default();
         assert!(b.action(&ctx, "fps:p1", &Value::Null, &mut e), "le détail de la partie ne s'ouvre pas");
-        Essai { b, ctx, dossier, aide }
+        Essai { b, ctx, dossier, aide, reponse_fermer }
     }
 
     fn diagnostic(&mut self, d: &Value) {
@@ -288,6 +292,22 @@ fn chaque_bouton_du_diagnostic_fait_son_geste() {
             assert!(annonces(&e).contains(&format!("{nom} fermé.")), "{:?}", annonces(&e));
         }
     }
+
+    // Audit du 06/12 : l'Aide n'en ferme aucun (lancé en administrateur, elle refuse) : jamais « fermé »
+    let mut s = Essai::nouveau("jeux-diagnostic-fermer-refus");
+    *s.reponse_fermer.lock().unwrap() = json!(0);
+    let (d, id, a) = avec_bouton("fermer");
+    let nom = a["arg"].as_str().unwrap().to_string();
+    s.diagnostic(&d);
+    let e = s.action(&id, Value::Null);
+    let q = signal(&e, "question").expect("pas de question avant de fermer").clone();
+    let e = s.action("jeux-reponse", json!({ "id": q["id"], "valeur": "oui" }));
+    assert!(!annonces(&e).contains(&format!("{nom} fermé.")), "{:?}", annonces(&e));
+    assert!(
+        annonces(&e).contains(&format!("{nom} n'a pas été fermé : il est lancé en administrateur.")),
+        "{:?}",
+        annonces(&e)
+    );
 }
 
 /// Lot B du second audit : « Fermer X » une deuxième fois alors que la première fermeture n'est pas encore relevée

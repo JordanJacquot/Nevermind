@@ -565,6 +565,15 @@ impl BlocProtection {
         for a in f.annonces {
             effets.ajouter(a);
         }
+        // (noté avant l'erreur : des tâches désactivées en partie le sont quand même ; audit du 06/12)
+        if let Some((quoi, retour)) = f.definitif {
+            // (Add-ChangementDefinitif puis Add-History : écrit par le bloc qui tient l'historique)
+            effets.ajouter(Effet::Signal {
+                nom: "historique".into(),
+                donnees: json!({ "titre": f.titre, "details": [],
+                    "log": [{ "Type": "definitif", "Quoi": quoi, "Retour": retour }] }),
+            });
+        }
         if let Some(e) = f.erreur {
             // (Invoke-Safe : un message écrit pour l'utilisateur, montré tel quel après cette phrase)
             effets.ajouter(Effet::Annonce(format!(
@@ -573,14 +582,6 @@ impl BlocProtection {
 {e}"
             )));
             return;
-        }
-        if let Some((quoi, retour)) = f.definitif {
-            // (Add-ChangementDefinitif puis Add-History : écrit par le bloc qui tient l'historique)
-            effets.ajouter(Effet::Signal {
-                nom: "historique".into(),
-                donnees: json!({ "titre": f.titre, "details": [],
-                    "log": [{ "Type": "definitif", "Quoi": quoi, "Retour": retour }] }),
-            });
         }
         if f.rafraichir && self.analyse.is_none() {
             self.relire(ctx);
@@ -1156,6 +1157,13 @@ fn geste_long(
                         }
                     }
                 }
+            }
+            // (audit du 06/12 : les tâches désactivées sont notées dans l'historique, avec la façon de les rallumer)
+            if !faites.is_empty() {
+                definitif = Some((
+                    format!("Tâches désactivées : {}", faites.join(", ")),
+                    "Planificateur de tâches de Windows : choisir la tâche, puis « Activer ».".into(),
+                ));
             }
             match regles::message_taches(&faites, &ratees) {
                 Ok(Some(m)) => annonces.push(Effet::Annonce(m)),

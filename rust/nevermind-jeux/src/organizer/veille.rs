@@ -69,7 +69,6 @@ pub struct Veille {
     sig: Option<String>,
     hwnds: Vec<isize>,
     pids: Vec<u32>,
-    titres: Vec<String>,
     pub touches_prises: bool,
     /// Les raccourcis pris : identifiant, action ($script:OrgKeyIds).
     ids: Vec<(i32, String)>,
@@ -123,7 +122,7 @@ impl Veille {
     pub fn passe(&mut self, b: &mut dyn Bureau, complet: bool) {
         self.tic += 1;
         if complet || self.tic.is_multiple_of(8) || !self.deja {
-            let (list, fen) = self.liste(b);
+            let (list, _) = self.liste(b);
             let sig = list
                 .iter()
                 .map(|x| format!("{}|{}|{}", x.nom, x.hwnd, if x.en_ligne { "True" } else { "False" }))
@@ -139,23 +138,17 @@ impl Veille {
             }
             if self.sig.as_deref() != Some(sig.as_str()) {
                 self.sig = Some(sig);
-                let vus: Vec<String> = list
-                    .iter()
-                    .filter(|x| x.en_ligne)
-                    .map(|x| {
-                        let n = if x.nom.is_empty() { "connexion" } else { x.nom.as_str() };
-                        let c = if x.classe.is_empty() { String::new() } else { format!(" ({})", x.classe) };
-                        format!("{n}{c} pid {}", x.pid)
-                    })
-                    .collect();
+                // (audit du 06/12 : jamais le nom des personnages ni le titre des fenêtres au journal, que « Signaler
+                //  un problème » relit et qu'on peut envoyer : seulement le nombre de fenêtres et leurs processus)
+                let vus: Vec<String> =
+                    list.iter()
+                        .filter(|x| x.en_ligne)
+                        .map(|x| {
+                            if x.nom.is_empty() { format!("connexion pid {}", x.pid) } else { format!("pid {}", x.pid) }
+                        })
+                        .collect();
                 let suite = if vus.is_empty() { String::new() } else { format!(" : {}", vus.join(", ")) };
                 b.journal(&format!("Organizer : {} fenêtre(s) Dofus{suite}", vus.len()));
-                for w in &fen {
-                    if !self.titres.iter().any(|t| meme_nom(t, &w.titre)) {
-                        self.titres.push(w.titre.clone());
-                        b.journal(&format!("Organizer : titre vu « {} »", w.titre));
-                    }
-                }
                 if self.vue && !self.glisse {
                     self.vue_redessiner(b);
                 }

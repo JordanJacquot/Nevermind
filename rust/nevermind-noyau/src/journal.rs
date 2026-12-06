@@ -67,8 +67,21 @@ pub fn raccourcir(dossier: &Path) {
     }
 }
 
-/// Ajoute une ligne (« 2026-11-06T21:05:09 message ») à la fin du journal, UTF-8 sans BOM.
+/// Pendant que Nevermind tourne (audit du 06/12 : il démarre avec Windows et peut rester ouvert des jours, le journal
+/// n'était raccourci qu'au démarrage) : au-delà de [`TAILLE_MAX`], le journal est mis de côté dans journal-ancien.txt
+/// (l'ancien est remplacé) et repart de zéro, comme celui de Mindset. Un renommage impossible est ignoré.
+fn limiter(fichier: &Path) {
+    if std::fs::metadata(fichier).is_ok_and(|m| m.is_file() && m.len() > TAILLE_MAX) {
+        let ancien = fichier.with_file_name("journal-ancien.txt");
+        let _ = std::fs::remove_file(&ancien);
+        let _ = std::fs::rename(fichier, &ancien);
+    }
+}
+
+/// Ajoute une ligne (« 2026-11-06T21:05:09 message ») à la fin du journal, UTF-8 sans BOM. Un journal de plus de
+/// 1 Mo est d'abord mis de côté (`limiter`).
 pub fn ajouter(fichier: &Path, horodatage: &str, message: &str) -> std::io::Result<()> {
+    limiter(fichier);
     let ligne = format!("{horodatage} {message}\r\n");
     std::fs::OpenOptions::new().create(true).append(true).open(fichier)?.write_all(ligne.as_bytes())
 }
@@ -97,5 +110,24 @@ mod tests {
         assert_eq!(lignes("a\r\n"), vec!["a"]);
         assert_eq!(lignes("a\r\n\r\n"), vec!["a", ""]);
         assert!(lignes("").is_empty());
+    }
+
+    /// Audit du 06/12 : au-delà de 1 Mo pendant que Nevermind tourne, le journal passe dans journal-ancien.txt et
+    /// repart de zéro ; en dessous, rien ne bouge
+    #[test]
+    fn journal_limite_pendant_que_nevermind_tourne() {
+        let d = std::env::temp_dir().join(format!("nevermind-journal-limite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("journal.txt");
+        let ancien = d.join("journal-ancien.txt");
+        ajouter(&f, "2026-12-06T01:00:00", "petit").unwrap();
+        assert!(!ancien.exists());
+        std::fs::write(&ancien, "vieux").unwrap();
+        std::fs::write(&f, vec![b'x'; TAILLE_MAX as usize + 1]).unwrap();
+        ajouter(&f, "2026-12-06T01:00:01", "après").unwrap();
+        assert_eq!(std::fs::metadata(&ancien).unwrap().len(), TAILLE_MAX + 1, "l'ancien n'est pas remplacé");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "2026-12-06T01:00:01 après\r\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

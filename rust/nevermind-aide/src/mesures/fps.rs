@@ -43,6 +43,10 @@ struct Etat {
     relancer: bool,
     /// Ce lancement est déjà le second essai : pas de troisième
     second_essai: bool,
+    /// Une relance est en train de partir (lecture ou entretien) : pas une deuxième en même temps
+    relance_prise: bool,
+    /// La veille n'a pas pu repartir après « session déjà ouverte » (deux essais) : dit à la demande de veille suivante
+    echec_veille: Option<String>,
 }
 
 impl Etat {
@@ -82,17 +86,69 @@ impl Fps {
     pub fn veiller(&self, s: &dyn Systeme, exe: &str, noms: &[String]) -> Result<(), String> {
         let mut tri = noms.to_vec();
         tri.sort_by(|a, b| ordre(a, b));
-        {
+        let echec = {
             let mut e = self.etat();
             if e.en_veille() && tri.join("|") == e.veille.join("|") {
                 return Ok(());
             }
             e.rattachee = false;
-        }
+            e.echec_veille.take()
+        };
         let cible: Vec<String> = tri.iter().map(|n| format!("--process_name \"{n}\"")).collect();
         self.lancer(s, exe, &cible.join(" "))?;
         self.etat().veille = tri;
-        Ok(())
+        // (audit du 06/12 : la veille d'avant était tombée sans que Nevermind le sache ; il le note, la nouvelle tourne)
+        match echec {
+            Some(m) => Err(format!("{m} (veille relancée)")),
+            None => Ok(()),
+        }
+    }
+
+    /// Une veille dont la session était encore prise attend sa relance (l'entretien de l'Aide la fait aussitôt)
+    pub fn relance_due(&self) -> bool {
+        let e = self.etat();
+        !e.rattachee && !e.relance_prise && (e.relancer || (e.fin && e.second_essai && !e.veille.is_empty()))
+    }
+
+    /// Entretien (boucle de l'Aide, chaque seconde au plus) : audit du 06/12, une veille qui trouvait sa session encore
+    /// prise n'était relancée qu'à la demande de veille suivante (30 s), sans le second essai : pendant ce temps aucun
+    /// jeu n'était guetté. Elle est relancée tout de suite, une fois ; si le second essai échoue aussi, la session est
+    /// fermée et l'échec sera dit à Nevermind à sa prochaine demande de veille (qui relance une veille neuve).
+    pub fn entretenir(&self, s: &dyn Systeme) {
+        let quoi = {
+            let mut e = self.etat();
+            if e.rattachee || e.relance_prise {
+                return;
+            }
+            if e.relancer {
+                e.relance_prise = true;
+                Some((e.exe.clone(), e.cible.clone(), e.veille.clone()))
+            } else {
+                if e.fin && e.second_essai && !e.veille.is_empty() {
+                    // Le second essai a échoué : plus de veille, sa session est fermée
+                    let erreur = e.lignes.iter().rev().find_map(|l| l.strip_prefix("#ERR ").map(str::to_string));
+                    e.echec_veille = Some(format!(
+                        "la veille n'a pas pu démarrer : {}",
+                        erreur.unwrap_or_else(|| "session de mesure encore prise".into())
+                    ));
+                    e.lignes.clear();
+                    e.fin = false;
+                    e.relance_prise = true;
+                    drop(e);
+                    self.arreter(s);
+                    self.etat().relance_prise = false;
+                }
+                None
+            }
+        };
+        let Some((exe, cible, veille)) = quoi else { return };
+        let r = self.lancer_essai(s, &exe, &cible, true);
+        let mut e = self.etat();
+        e.relance_prise = false;
+        match r {
+            Ok(()) => e.veille = veille,
+            Err(m) => e.echec_veille = Some(format!("la veille n'a pas pu repartir : {m}")),
+        }
     }
 
     /// Le jeu (son programme) est-il guetté par la veille en cours ? Si oui, la mesure s'y rattache.
@@ -185,8 +241,10 @@ impl Fps {
     /// Une mesure dont la session était encore prise est d'abord relancée (une fois).
     pub fn lire(&self, s: &dyn Systeme) -> String {
         let relance = {
-            let e = self.etat();
-            (e.relancer && e.rattachee).then(|| (e.exe.clone(), e.cible.clone(), e.veille.clone()))
+            let mut e = self.etat();
+            let oui = e.relancer && e.rattachee && !e.relance_prise;
+            e.relance_prise |= oui;
+            oui.then(|| (e.exe.clone(), e.cible.clone(), e.veille.clone()))
         };
         if let Some((exe, cible, veille)) = relance {
             if let Err(m) = self.lancer_essai(s, &exe, &cible, true) {
@@ -195,6 +253,7 @@ impl Fps {
                 e.fin = true;
             }
             let mut e = self.etat();
+            e.relance_prise = false;
             e.veille = veille;
             e.rattachee = true;
             e.donner_entete = false;
@@ -234,6 +293,8 @@ impl Fps {
         let (lance, exe) = {
             let mut e = self.etat();
             e.veille.clear();
+            // (une relance attendue n'a plus lieu d'être : la mesure est arrêtée ou remplacée)
+            e.relancer = false;
             (e.en_cours.take(), e.exe.clone())
         };
         let (_, mut l) = lance?;

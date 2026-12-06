@@ -1190,7 +1190,65 @@ impl Contexte {
             "Mesure des FPS : {e} refuse une mesure démarrée après lui, elle sera lancée avant lui la prochaine fois"
         ));
     }
+
+    /// Un jeu a refusé une mesure démarrée après lui (« accès refusé ») : la mesure des FPS ou la trace réseau de
+    /// « Lag en ligne ». Il n'est guetté avant son lancement ([`Contexte::ajouter_fps_veille`]) qu'au second refus de
+    /// suite, sur deux parties (audit du 28/11 : un seul refus, venu sans doute de l'anti-triche d'un autre jeu qui
+    /// démarrait, marquait un jeu pour toujours ; audit du 06/12 : la trace réseau suit la même règle). `pid` : la
+    /// partie, comptée une fois même si les deux mesures refusent. `ouverts` : les programmes ouverts ; un refus
+    /// pendant qu'un autre jeu guetté est ouvert ne compte pas.
+    pub fn refus_anti_triche(&self, exe: &str, pid: u32, ouverts: &[String]) {
+        let avec_exe = |n: &str| {
+            let n = n.to_lowercase();
+            if n.ends_with(".exe") { n } else { format!("{n}.exe") }
+        };
+        let exe = avec_exe(exe);
+        let guettes = self.fps_veille_jeux();
+        if guettes.contains(&exe) {
+            return;
+        }
+        let ouverts: Vec<String> = ouverts.iter().map(|n| avec_exe(n)).collect();
+        if let Some(autre) = guettes.iter().find(|n| **n != exe && ouverts.contains(n)) {
+            self.journal(&format!("Mesure des FPS : refus pour {exe} pendant que {autre} est ouvert, pas retenu"));
+            return;
+        }
+        {
+            let mut i = verrou(&self.interne);
+            if i.refus_comptes.iter().any(|(e, p)| *e == exe && *p == pid) {
+                return;
+            }
+            i.refus_comptes.retain(|(e, _)| *e != exe);
+            i.refus_comptes.push((exe.clone(), pid));
+        }
+        let mut refus = match self.reglage(FPS_REFUS) {
+            Some(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        let n = refus.get(&exe).and_then(Value::as_u64).unwrap_or(0) + 1;
+        if n >= 2 {
+            refus.remove(&exe);
+            let _ = self.ecrire_reglage(FPS_REFUS, Value::Object(refus), false);
+            self.ajouter_fps_veille(&exe);
+        } else {
+            refus.insert(exe.clone(), json!(n));
+            self.journal(&format!(
+                "Mesure des FPS : {exe} a refusé la mesure une fois ; s'il refuse encore à la prochaine partie, elle sera lancée avant lui"
+            ));
+            let _ = self.ecrire_reglage(FPS_REFUS, Value::Object(refus), false);
+        }
+    }
 }
+
+impl Contexte {
+    /// La fin d'une partie : le refus suivant du même jeu sera celui d'une autre partie (même si Windows redonne le
+    /// même numéro de processus)
+    pub fn refus_partie_finie(&self) {
+        verrou(&self.interne).refus_comptes.clear();
+    }
+}
+
+/// Réglage : les jeux qui ont refusé une mesure une fois (programme, nombre de refus de suite)
+pub const FPS_REFUS: &str = "FpsRefus";
 
 /// `Test-FpsRefus` : un refus de Windows (anti-triche), message de PresentMon ou de l'Aide
 pub fn fps_refus(erreur: &str) -> bool {

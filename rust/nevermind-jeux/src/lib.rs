@@ -464,6 +464,12 @@ impl BlocJeux {
                     self.recevoir_jaquettes(ctx, &l, par_geste, effets)
                 }
                 Rendu::Fini { resultat: Ok(FinJeux::Ferme(nom, r)), .. } => match r {
+                    // (audit du 06/12 : l'Aide rend le nombre de programmes fermés ; 0, elle a refusé, car elle ne ferme
+                    //  plus un programme lancé en administrateur. Avant, « fermé » était dit quand même)
+                    Ok(n) if n.as_i64() == Some(0) => {
+                        ctx.journal(&format!("Diagnostic d'une partie : {nom} pas fermé (l'Aide n'en a fermé aucun)"));
+                        self.message(effets, &format!("{nom} n'a pas été fermé : il est lancé en administrateur."));
+                    }
                     Ok(_) => self.statut(effets, &format!("{nom} fermé.")),
                     Err(e) => {
                         ctx.journal(&format!("Diagnostic d'une partie : {nom} pas fermé ({e})"));

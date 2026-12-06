@@ -442,12 +442,14 @@ impl<'a> Moteur<'a> {
             return Ok(false);
         }
         let Some(avant) = self.pc.curseur().filter(|c| !c.is_empty()) else { return Ok(false) };
-        if self.pc.curseur_ecrire(&p, BEST) != 0 {
-            return Ok(false);
-        }
+        // (audit du 06/12 : l'origine est notée et sauvée AVANT le changement ; si sauvegarde.json ne s'écrit pas,
+        //  rien n'est changé. Avant, le curseur changeait d'abord, et pouvait rester sans origine notée)
         if self.sv.curseur.is_none() {
             self.sv.curseur = Some(avant.clone());
-            self.sauver()?;
+            self.sauver_ou(|s| s.curseur = None)?;
+        }
+        if self.pc.curseur_ecrire(&p, BEST) != 0 {
+            return Ok(false);
         }
         self.noter(json!({ "Type": "overlay", "Guid": avant, "Nouveau": BEST }));
         Ok(true)
@@ -611,6 +613,7 @@ pub fn annuler_journal(m: &mut Moteur, journal: &[Value]) -> Vec<String> {
     };
     use crate::net::{champ_texte, champ_vrai};
     let mut erreurs = Vec::new();
+    let mut dns_oublie = false;
     for e in journal.iter().rev() {
         let r: Result<(), String> = (|| {
             match champ_texte(e, "Type").as_str() {
@@ -693,12 +696,37 @@ pub fn annuler_journal(m: &mut Moteur, journal: &[Value]) -> Vec<String> {
                     }
                     let serveurs: Vec<Value> =
                         crate::net::champ_liste(e, "Servers").into_iter().filter(crate::net::vrai).collect();
+                    let remis: Vec<String> = serveurs.iter().map(crate::net::texte).collect();
                     m.pc.aide_qui_change(
                         &permis,
                         "dns.regler",
                         parametres(&[("Index", json!(idx)), ("Serveurs", Value::Array(serveurs))]),
                         120000,
                     )?;
+                    // (audit du 06/12 : le DNS d'avant Nevermind, noté dans la sauvegarde, vient d'être remis ; l'Aide
+                    //  l'oublie, la sauvegarde aussi. Sinon « Tout restaurer » voulait le remettre plus tard, même
+                    //  après un changement fait à la main, et l'Aide refusait à chaque fois)
+                    let idx_texte = crate::net::champ_entier(e, "IfIndex").to_string();
+                    let cles: Vec<String> =
+                        m.sv.dns
+                            .iter()
+                            .filter(|(k, v)| {
+                                let k = k.trim_matches(['{', '}']);
+                                let meme_carte = (!g.is_empty() && k.eq_ignore_ascii_case(g.trim_matches(['{', '}'])))
+                                    || k == idx_texte;
+                                let notes: Vec<String> = crate::net::texte(v)
+                                    .split([',', ' ', '\t'])
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                                meme_carte && notes == remis
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                    for k in cles {
+                        m.sv.dns.remove(&k);
+                        dns_oublie = true;
+                    }
                 }
                 _ => {}
             }
@@ -708,13 +736,18 @@ pub fn annuler_journal(m: &mut Moteur, journal: &[Value]) -> Vec<String> {
             erreurs.push(x);
         }
     }
+    if dns_oublie && let Err(x) = m.sauver() {
+        m.pc.journal(&format!("Annulation : DNS d'origine pas retiré de la sauvegarde ({x})"));
+    }
     m.sync_souris();
     erreurs
 }
 
-/// L'Aide a refusé la demande (sa liste fermée ne la permettra jamais), ce n'est pas un échec passager
+/// L'Aide garde ce réglage exprès (le Bureau à distance coupé, le contrôle des comptes rallumé) : il ne sera jamais
+/// remis, ce n'est pas un échec. Audit du 06/12 : seulement ce refus-là ; les autres (une valeur d'un autre type ou
+/// hors des valeurs permises) restent des erreurs dites à l'utilisateur, le réglage n'a pas été remis.
 fn refus_de_l_aide(erreur: &str) -> bool {
-    aide_regles::demandes::est_un_refus(erreur)
+    erreur.contains("L'Aide garde ce réglage")
 }
 
 fn est_guid(s: &str) -> bool {

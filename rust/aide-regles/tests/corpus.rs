@@ -585,7 +585,9 @@ fn tous_les_fichiers_sont_lus() {
 /// programmes connus ; un autre programme garde la sienne
 #[test]
 fn pas_de_priorite_pour_un_antivirus_inscrit() {
-    let pc = FauxPc::new();
+    let mut pc = FauxPc::new();
+    // (audit du 06/12 : le moteur, dans le dossier du programme déclaré, est refusé aussi)
+    pc.fichiers.push("C:\\Program Files\\AntivirusTest\\avmoteur.exe".into());
     let demande = |exe: &str| {
         let p = serde_json::json!({
             "Cle": format!(r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}\PerfOptions"),
@@ -597,5 +599,7 @@ fn pas_de_priorite_pour_un_antivirus_inscrit() {
     };
     let r = demande("avtest.exe");
     assert_eq!(r.err().as_deref(), Some("Demande refusée : avtest.exe est un programme de ton antivirus."));
+    let r = demande("avmoteur.exe");
+    assert_eq!(r.err().as_deref(), Some("Demande refusée : avmoteur.exe est un programme de ton antivirus."));
     assert!(demande("jeu.exe").is_ok());
 }

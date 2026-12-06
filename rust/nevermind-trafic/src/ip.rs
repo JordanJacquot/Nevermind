@@ -5,7 +5,8 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static PRIVEE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|2(2[4-9]|[34]\d|5[0-5])\.|::1$|fe80:|f[cd][0-9a-f]{2}:|ff)")
+    // (audit du 06/12 : 100.64.0.0/10 aussi, les adresses partagées des box et de Tailscale, jamais un serveur de jeu)
+    Regex::new(r"(?i)^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|2(2[4-9]|[34]\d|5[0-5])\.|::1$|fe80:|f[cd][0-9a-f]{2}:|ff)")
         .expect("motif")
 });
 
@@ -98,5 +99,8 @@ mod essais {
         assert_eq!(hex("::1"), "00000000000000000000000000000001");
         assert!(privee("255.255.255.255"));
         assert!(!privee("223.5.5.5"));
+        // 100.64.0.0/10 (adresse partagée), et rien autour
+        assert!(privee("100.64.0.1") && privee("100.100.1.1") && privee("100.127.255.255"));
+        assert!(!privee("100.63.255.255") && !privee("100.128.0.1") && !privee("100.6.1.1"));
     }
 }

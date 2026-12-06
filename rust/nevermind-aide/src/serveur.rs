@@ -278,6 +278,12 @@ pub fn lancer<H: Hote>(h: Arc<H>, sid_recu: Option<&str>) {
     };
 
     loop {
+        // Une veille des FPS dont la session était encore prise : relancée tout de suite, dans un fil à part (l'arrêt de
+        // l'ancien PresentMon peut prendre 1 s ; audit du 06/12)
+        if etat.mesures.fps.relance_due() {
+            let (h2, etat2) = (Arc::clone(&h), Arc::clone(&etat));
+            std::thread::spawn(move || etat2.mesures.fps.entretenir(&*h2));
+        }
         let pret = match ecoute.as_mut() {
             Some(e) => match e.attendre(1000) {
                 Ok(p) => p,

@@ -16,7 +16,6 @@ const TABLE: &[(&str, &[&str], &[&str])] = &[
     ("sauvegarde-appliquer", &["trafic"], &["hôte"]),
     ("notification", &["perf", "trafic"], &["hôte"]),
     ("bulle", &["reseau"], &["hôte"]),
-    ("veille-jeu-ajouter", &["trafic"], &["hôte"]),
     ("mesure-lag", &["trafic"], &["perf"]),
     ("partie-commencee", &["perf"], &["hôte", "jeux", "memoire", "reseau", "trafic", "stream"]),
     ("partie-finie", &["perf"], &["hôte", "jeux", "memoire", "reseau", "trafic", "stream"]),

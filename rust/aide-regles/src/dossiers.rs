@@ -85,22 +85,26 @@ impl Dossiers {
 /// Un programme d'antivirus (`Test-AideAntivirus`) : un des programmes déclarés au Centre de sécurité (`antivirus`),
 /// ou un fichier de leur dossier, sauf dans le dossier de Windows (`windows`) où seul le fichier déclaré compte.
 pub fn est_antivirus(antivirus: &[String], chemin: &str, windows: &str) -> bool {
-    let w = format!("{}\\", windows.trim_end_matches('\\'));
     for av in antivirus {
         if texte::egal(av, chemin) {
             return true;
         }
-        let Some(d) = texte::dossier_de(av) else {
+        let Some(d) = dossier_antivirus(av, windows) else {
             continue;
         };
-        if texte::commence(d, &w) || d.chars().count() <= 3 {
-            continue;
-        }
         if texte::commence(chemin, &format!("{d}\\")) {
             return true;
         }
     }
     false
+}
+
+/// Le dossier d'un programme d'antivirus déclaré au Centre de sécurité (`av`), dont tous les programmes sont ceux de
+/// l'antivirus ; aucun s'il est dans le dossier de Windows (`windows`) ou à la racine d'un disque
+pub fn dossier_antivirus<'a>(av: &'a str, windows: &str) -> Option<&'a str> {
+    let w = format!("{}\\", windows.trim_end_matches('\\'));
+    let d = texte::dossier_de(av)?;
+    (!texte::commence(d, &w) && d.chars().count() > 3).then_some(d)
 }
 
 /// Un chemin dans un dossier de Microsoft Defender (`\(Windows|Microsoft) Defender( Advanced Threat Protection)?\`)

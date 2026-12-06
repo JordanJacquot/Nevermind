@@ -85,8 +85,11 @@ pub struct Vie {
     pourquoi: Option<(Duration, String)>,
 }
 
-/// Cachée dans Mindset : le « pourquoi » est écrit chaque seconde pendant tant de temps, puis seulement s'il change.
-const POURQUOI_CHAQUE_SECONDE: Duration = Duration::from_secs(60);
+/// Ce qui compte dans le « pourquoi » pour le réécrire : les oui/non et les niveaux de la fenêtre, pas la fenêtre au
+/// premier plan (audit du 06/12 : 467 lignes en une soirée, une à chaque changement de fenêtre pendant le jeu)
+fn pourquoi_qui_compte(p: &str) -> &str {
+    p.split(" ; premier plan").next().unwrap_or(p)
+}
 
 /// `Get-ThemePack` réussit (un pack.json lisible dans le dossier du pack) : comme themes.ps1:78-82.
 pub fn pack_present(packs: &Path, id: &str) -> bool {
@@ -261,18 +264,14 @@ impl Vie {
             ev.push(Evenement::Regardee(false));
             return;
         }
-        // Caché alors qu'il est affiché dans Mindset : le pourquoi, chaque seconde pendant une minute, puis s'il change
+        // Caché alors qu'il est affiché dans Mindset : le pourquoi, une fois quand il change (pas pour un simple
+        // changement de la fenêtre au premier plan)
         if self.accrochee
             && let Some(p) = pourquoi(self, f)
         {
-            let depuis = self.cachee_depuis.map_or(Duration::ZERO, |d| maintenant.saturating_sub(d));
             let ecrire = match &self.pourquoi {
                 None => true,
-                Some((quand, avant)) => {
-                    *avant != p
-                        || (depuis < POURQUOI_CHAQUE_SECONDE
-                            && maintenant.saturating_sub(*quand) >= Duration::from_secs(1))
-                }
+                Some((_, avant)) => pourquoi_qui_compte(avant) != pourquoi_qui_compte(&p),
             };
             if ecrire {
                 journal(&format!("Écran : toujours caché dans Mindset, car {p}"));
@@ -448,6 +447,8 @@ mod tests {
         activee: u32,
         /// Les lectures de la fenêtre (une par tour de surveillance au moins)
         lectures: std::cell::Cell<u32>,
+        /// Ce que dit `diagnostic` (vide : rien au journal)
+        diagnostic: String,
     }
     impl Fenetre for FausseFenetre {
         fn existe(&self) -> bool {
@@ -498,6 +499,44 @@ mod tests {
         fn page_en_veille(&mut self, v: bool) {
             self.veille.push(v);
         }
+        fn diagnostic(&self) -> String {
+            self.diagnostic.clone()
+        }
+    }
+
+    /// Audit du 06/12 : « Écran : toujours caché dans Mindset » était réécrit à chaque changement de la fenêtre au
+    /// premier plan (467 lignes en une soirée de jeu). Il ne l'est plus que si un oui/non change.
+    #[test]
+    fn toujours_cache_ecrit_seulement_quand_l_etat_change() {
+        let (_e, r) = reglages("toujours-cache", true);
+        let mut v = Vie::nouvelle(r);
+        let mut f = FausseFenetre { accrochee: true, ..Default::default() };
+        let mut s = FauxSysteme::default();
+        let mut j: Vec<String> = Vec::new();
+        let diag = |n: u32| format!("niveaux [Nevermind visible] ; premier plan fenêtre {n} ; sa racine fenêtre {n}");
+        let mut t = Duration::ZERO;
+        // (l'accrochage dans Mindset montre la fenêtre ; elle est cachée ensuite, Mindset dans la zone de l'horloge)
+        for _ in 0..5 {
+            t += Duration::from_millis(400);
+            v.avancer(t, &mut f, &mut s, &mut |_| {});
+        }
+        f.visible = false;
+        for n in 0..300 {
+            f.diagnostic = diag(n);
+            t += Duration::from_millis(400);
+            v.avancer(t, &mut f, &mut s, &mut |x| j.push(x.to_string()));
+        }
+        let toujours = |j: &[String]| j.iter().filter(|l| l.starts_with("Écran : toujours caché")).count();
+        assert!(j.iter().any(|l| l.starts_with("Écran : caché car")), "{j:?}");
+        assert_eq!(toujours(&j), 0, "réécrit pour un simple changement de fenêtre : {j:?}");
+        // Un oui/non change (Nevermind au premier plan) : une ligne, une seule
+        f.devant = true;
+        for n in 300..320 {
+            f.diagnostic = diag(n);
+            t += Duration::from_millis(400);
+            v.avancer(t, &mut f, &mut s, &mut |x| j.push(x.to_string()));
+        }
+        assert_eq!(toujours(&j), 1, "{j:?}");
     }
 
     #[derive(Default)]

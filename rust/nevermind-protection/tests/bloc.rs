@@ -125,6 +125,10 @@ fn taches_toutes_desactivees() {
     let e = desactiver(&mut b, &ctx);
     assert!(annonces(&e).is_empty(), "{:?}", annonces(&e));
     assert!(f.gestes().contains(&"désactiver \\Mise a jour".to_string()));
+    // (audit du 06/12 : noté dans l'historique, avec la façon de les rallumer)
+    let h = signal(&e, "historique").expect("rien dans l'historique");
+    assert_eq!(h["log"][0]["Type"], "definitif", "{h}");
+    assert_eq!(h["log"][0]["Quoi"], "Tâches désactivées : Mise a jour, Lanceur cache", "{h}");
 }
 
 #[test]

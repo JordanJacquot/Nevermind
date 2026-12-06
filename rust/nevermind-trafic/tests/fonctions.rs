@@ -21,7 +21,19 @@ fn entree(de: &str, a: &str, o: &str, n: &str, c: &str) -> Entree {
 
 fn calculer(f: &str, e: &Value) -> Option<Value> {
     Some(match f {
-        "Test-PrivateIp" => json!(ip::privee(&texte(e))),
+        "Test-PrivateIp" => {
+            let t = texte(e);
+            let r = ip::privee(&t);
+            // (divergence voulue, audit du 06/12 : 100.64.0.0/10, adresse partagée des box et de Tailscale, ne mène
+            //  pas à Internet ; PowerShell la prenait pour une adresse d'Internet. Vérifié ici, puis ramené au juge)
+            let o = ip::octets(&t).unwrap_or_default();
+            if !t.contains(':') && o.len() == 4 && o[0] == 100 && (64..128).contains(&o[1]) {
+                assert!(r, "{t} : adresse partagée prise pour Internet");
+                json!(false)
+            } else {
+                json!(r)
+            }
+        }
         "ConvertTo-IpHex" => json!(ip::hex(&texte(e))),
         "Format-Bytes" => json!(format::octets(num(e))),
         "Format-Ms" => json!(format::ms(nombre(e))),

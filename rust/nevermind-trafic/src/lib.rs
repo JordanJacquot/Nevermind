@@ -57,9 +57,6 @@ pub mod signaux {
     /// Envoyé au bloc Protection : une analyse Defender d'un programme (`Invoke-TrafficScan`) { Sorte, Chemins,
     /// Titre, Marque } ; s'il ne trouve rien, il ajoute `Marque.Cle` au réglage `Marque.Reglage`
     pub const ANALYSE: &str = "analyse-demandee";
-    /// Envoyé au bloc des FPS : la trace réseau a été refusée par l'anti-triche de ce jeu, la lancer avant lui la
-    /// prochaine fois (`Add-FpsVeilleJeu`) { Processus }
-    pub const VEILLE_JEU: &str = "veille-jeu-ajouter";
     /// Envoyé au bloc Perf : une mesure du lag commence ou finit (partie ou test rapide) { en_cours } ; pendant
     /// qu'elle tourne, la trace réseau n'est pas mise en veille (`$script:LagSession` dans Update-FpsVeille)
     pub const MESURE_LAG: &str = "mesure-lag";
@@ -402,17 +399,15 @@ impl BlocTrafic {
                 }
             }
         }
-        // (un anti-triche refuse la trace une fois le jeu lancé : elle sera lancée avant lui la prochaine fois,
-        //  Test-FpsRefus puis Add-FpsVeilleJeu)
-        if !etw
-            && pid != 0
-            && nevermind_noyau::aide::fps_refus(&erreur)
-            && let Some((_, _, nom)) = sys.processus().into_iter().find(|(p, _, _)| *p == pid)
-        {
-            // (tout de suite, comme Add-FpsVeilleJeu dans Start-LagSession : la ligne du journal vient avant celle de
-            //  la mesure ; le signal reste pour l'hôte, qui n'a alors plus rien à ajouter)
-            ctx.ajouter_fps_veille(&nom);
-            effets.ajouter(Effet::Signal { nom: signaux::VEILLE_JEU.into(), donnees: json!({ "Processus": nom }) });
+        // (un anti-triche refuse la trace une fois le jeu lancé : elle sera lancée avant lui, mais seulement au second
+        //  refus de suite, sur deux parties, et pas si un autre jeu guetté est ouvert. Même règle que la mesure des
+        //  FPS, comptée avec elle (audit du 06/12 : un seul refus de la trace marquait encore un jeu pour toujours))
+        if !etw && pid != 0 && nevermind_noyau::aide::fps_refus(&erreur) {
+            let procs = sys.processus();
+            if let Some((_, _, nom)) = procs.iter().find(|(p, _, _)| *p == pid) {
+                let ouverts: Vec<String> = procs.iter().map(|(_, _, n)| n.clone()).collect();
+                ctx.refus_anti_triche(nom, pid, &ouverts);
+            }
         }
         let pings = Box::new(lag::pings::Moniteur::nouveau(sys.pingeur(), 500));
         let s2 = sys.clone();

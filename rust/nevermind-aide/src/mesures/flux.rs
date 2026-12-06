@@ -36,14 +36,56 @@ struct Echange {
     plus_long_trou: f64,
 }
 
+/// Une adresse telle que lue dans l'événement, sans texte : IPv6 ou non, et ses octets (les 4 premiers en IPv4).
+/// Deux adresses sont égales exactement quand leurs textes le sont (audit du 06/12 : plus de texte fabriqué à
+/// chaque paquet, seulement à l'ajout d'un échange).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Adresse {
+    v6: bool,
+    octets: [u8; 16],
+}
+
+impl Adresse {
+    fn lire(d: &[u8], i: usize, v6: bool) -> Self {
+        let mut octets = [0u8; 16];
+        let n = if v6 { 16 } else { 4 };
+        octets[..n].copy_from_slice(&d[i..i + n]);
+        Adresse { v6, octets }
+    }
+
+    fn depuis(a: &IpAddr) -> Self {
+        match a {
+            IpAddr::V4(x) => {
+                let mut octets = [0u8; 16];
+                octets[..4].copy_from_slice(&x.octets());
+                Adresse { v6: false, octets }
+            }
+            IpAddr::V6(x) => Adresse { v6: true, octets: x.octets() },
+        }
+    }
+
+    fn texte(&self) -> String {
+        if self.v6 { ip::ipv6(&self.octets) } else { ip::ipv4(&self.octets[..4]) }
+    }
+}
+
+/// La clé d'un échange : le programme, UDP ou TCP, l'autre machine et son port (« pid|proto|ip|port » en PowerShell)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Cle {
+    pid: i32,
+    udp: bool,
+    ip: Adresse,
+    port: i32,
+}
+
 /// Une table qui rend ses éléments dans l'ordre d'un `Dictionary` de .NET Framework : l'ordre d'ajout, sauf qu'une
 /// place libérée (élément retiré) est reprise par le prochain ajout, la dernière libérée d'abord. Nevermind garde le
 /// premier serveur trouvé à égalité : le même ordre que la version PowerShell donne le même serveur.
 #[derive(Default)]
 struct TableDotNet {
-    places: Vec<Option<(String, Echange)>>,
+    places: Vec<Option<(Cle, Echange)>>,
     libres: Vec<usize>,
-    index: HashMap<String, usize>,
+    index: HashMap<Cle, usize>,
 }
 
 impl TableDotNet {
@@ -55,12 +97,12 @@ impl TableDotNet {
         *self = TableDotNet::default();
     }
 
-    fn get_mut(&mut self, cle: &str) -> Option<&mut Echange> {
+    fn get_mut(&mut self, cle: &Cle) -> Option<&mut Echange> {
         let i = *self.index.get(cle)?;
         self.places[i].as_mut().map(|x| &mut x.1)
     }
 
-    fn ajouter(&mut self, cle: String, e: Echange) -> &mut Echange {
+    fn ajouter(&mut self, cle: Cle, e: Echange) -> &mut Echange {
         let i = match self.libres.pop() {
             Some(i) => i,
             None => {
@@ -68,7 +110,7 @@ impl TableDotNet {
                 self.places.len() - 1
             }
         };
-        self.index.insert(cle.clone(), i);
+        self.index.insert(cle, i);
         &mut self.places[i].insert((cle, e)).1
     }
 
@@ -91,8 +133,8 @@ impl TableDotNet {
 #[derive(Default)]
 struct Echanges {
     table: TableDotNet,
-    /// Les adresses de ce PC, écrites comme celles des événements
-    locales: HashSet<String>,
+    /// Les adresses de ce PC, lues comme celles des événements
+    locales: HashSet<Adresse>,
 }
 
 /// La trace réseau de l'Aide (une seule à la fois)
@@ -109,14 +151,6 @@ pub fn raison(r: &RefusTrace) -> String {
         RefusTrace::Session(e) => format!("StartTrace {e}"),
         RefusTrace::Fournisseur(e) => format!("EnableTrace {e}"),
         RefusTrace::Lecture(e) => format!("OpenTrace {e}"),
-    }
-}
-
-/// Une adresse IP en texte, comme .NET l'écrit (sans zone)
-pub fn adresse(a: &IpAddr) -> String {
-    match a {
-        IpAddr::V4(x) => ip::ipv4(&x.octets()),
-        IpAddr::V6(x) => ip::ipv6(&x.octets()),
     }
 }
 
@@ -155,7 +189,7 @@ impl Flux {
         {
             let mut x = self.echanges();
             x.table.vider();
-            x.locales = s.adresses_locales().iter().map(adresse).collect();
+            x.locales = s.adresses_locales().iter().map(Adresse::depuis).collect();
         }
         let flux = self.clone();
         *t = Some(s.demarrer_trace(Arc::new(move |ev: &EvenementReseau| flux.evenement(ev))).map_err(|r| raison(&r))?);
@@ -190,24 +224,23 @@ impl Flux {
         let pid = entier(d, 0);
         let taille = entier(d, 4);
         // daddr, saddr, dport, sport : l'autre machine est celle dont l'adresse n'est pas à ce PC
-        let lire_v6 = |i: usize| {
-            let mut o = [0u8; 16];
-            o.copy_from_slice(&d[i..i + 16]);
-            ip::ipv6(&o)
+        let (da, sa) = if v6 {
+            (Adresse::lire(d, 8, true), Adresse::lire(d, 24, true))
+        } else {
+            (Adresse::lire(d, 8, false), Adresse::lire(d, 12, false))
         };
-        let (da, sa) = if v6 { (lire_v6(8), lire_v6(24)) } else { (ip::ipv4(&d[8..12]), ip::ipv4(&d[12..16])) };
         let (dp, sp) = if v6 { (port(d, 40), port(d, 42)) } else { (port(d, 16), port(d, 18)) };
         let mut x = self.echanges();
         let d_locale = x.locales.contains(&da);
         let (ip, port) = if d_locale { (sa, sp) } else { (da, dp) };
         let proto = if udp { "udp" } else { "tcp" };
-        let cle = format!("{pid}|{proto}|{ip}|{port}");
+        let cle = Cle { pid, udp, ip, port };
         let ts = ev.date;
         let plein = x.table.len() > ECHANGES_MAX;
         let f = match x.table.get_mut(&cle) {
             Some(f) => f,
             None if plein => return,
-            None => x.table.ajouter(cle, Echange { pid, proto, ip, port, ..Default::default() }),
+            None => x.table.ajouter(cle, Echange { pid, proto, ip: ip.texte(), port, ..Default::default() }),
         };
         if envoi {
             f.paquets_envoyes += 1;

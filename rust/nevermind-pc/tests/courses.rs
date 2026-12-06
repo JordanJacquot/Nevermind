@@ -640,3 +640,64 @@ fn un_reglage_garde_par_l_aide_est_retire_au_lieu_d_echouer() {
     assert!(erreurs.is_empty(), "{erreurs:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Audit du 06/12 : « Annuler » un changement de DNS depuis l'historique remet le DNS d'avant Nevermind ; il est
+/// alors retiré de la sauvegarde (l'Aide l'oublie aussi). Sinon « Tout restaurer » voulait le remettre plus tard,
+/// même après un changement fait à la main. Le DNS noté d'une autre carte, ou d'autres serveurs, reste.
+#[test]
+fn annuler_le_dns_le_retire_de_la_sauvegarde() {
+    let d = dossier("annuler-dns");
+    let ctx = Contexte::nouveau(d.join("a"), d.join("d"), false, true).partage();
+    ctx.fausse_aide(Arc::new(move |_a: &str, _p: &Value| Ok(json!("OK"))));
+    let _g = ctx.prendre_geste("Annuler", "Ton PC").unwrap();
+    let mut p = PcWindows::nouveau(&ctx);
+    let mut sv = Sauvegarde::default();
+    sv.dns.insert("7".into(), json!("192.168.1.1"));
+    sv.dns.insert("9".into(), json!("8.8.8.8"));
+    {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        m.sauver().unwrap();
+    }
+    let ligne = json!({ "Type": "dns", "IfIndex": 7, "Guid": "", "Servers": ["192.168.1.1"], "Nouveau": ["1.1.1.1"] });
+    let autre = json!({ "Type": "dns", "IfIndex": 9, "Guid": "", "Servers": ["9.9.9.9"], "Nouveau": ["1.1.1.1"] });
+    let erreurs = {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        annuler_journal(&mut m, &[ligne, autre])
+    };
+    assert!(erreurs.is_empty(), "{erreurs:?}");
+    assert!(!sv.dns.contains_key("7"), "le DNS remis reste dans la sauvegarde : {:?}", sv.dns);
+    assert!(sv.dns.contains_key("9"), "le DNS d'une autre carte, pas remis tel quel, a disparu");
+    let f = fichier_sauvegarde(&ctx);
+    assert!(f["Dns"].get("7").is_none(), "le DNS remis reste dans sauvegarde.json : {f}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit du 06/12 : seul « L'Aide garde ce réglage » retire l'entrée sans rien dire. Un autre refus (une valeur
+/// d'origine d'un autre type) reste une erreur dite, et l'entrée reste notée pour « Réessayer ».
+#[test]
+fn un_autre_refus_de_l_aide_reste_une_erreur() {
+    let d = dossier("autre-refus-aide");
+    let ctx = Contexte::nouveau(d.join("a"), d.join("d"), false, true).partage();
+    let refus = "Demande refusée : type String au lieu de DWord";
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        if a == "reg.ecrire" || a == "reg.effacer" { Err(refus.to_string()) } else { Ok(json!("OK")) }
+    }));
+    let _g = ctx.prendre_geste("Tout restaurer", "Ton PC").unwrap();
+    let chemin = r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR";
+    let ligne = json!({ "Type": "reg", "Path": chemin, "Name": "AllowGameDVR", "Existed": true, "Value": "1", "Kind": "String" });
+    let mut p = PcWindows::nouveau(&ctx);
+    let mut sv = Sauvegarde::default();
+    sv.registre.insert(format!("{chemin}|AllowGameDVR"), ligne.clone());
+    let erreurs = {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        nevermind_pc::corrections::tout_restaurer(&mut m)
+    };
+    assert!(erreurs.iter().any(|e| e.contains(refus)), "{erreurs:?}");
+    assert_eq!(sv.registre.len(), 1, "l'entrée refusée est retirée sans rien dire");
+    let erreurs = {
+        let mut m = Moteur::nouveau(&mut p, &mut sv, false);
+        annuler_journal(&mut m, &[ligne])
+    };
+    assert!(erreurs.iter().any(|e| e.contains(refus)), "{erreurs:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

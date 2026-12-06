@@ -43,6 +43,8 @@ pub(crate) struct Interne {
     pub erreurs: Vec<String>,
     /// Sans disque (lot C) : les lignes du journal gardées en mémoire (« horodatage message »)
     pub journal_attente: Vec<String>,
+    /// Les refus d'une mesure par un anti-triche déjà comptés (programme, partie) : une partie compte une fois
+    pub refus_comptes: Vec<(String, u32)>,
 }
 
 /// L'erreur d'une écriture refusée par un contexte sans disque
@@ -121,6 +123,7 @@ impl Contexte {
                 fenetre: 0,
                 erreurs: Vec::new(),
                 journal_attente: Vec::new(),
+                refus_comptes: Vec::new(),
             }),
             aide: Default::default(),
             sauvegarde: Mutex::new(None),

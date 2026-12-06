@@ -338,7 +338,9 @@ fn la_veille_repart_des_la_fin_d_une_partie() {
     s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
     let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
     let mut e = Effets::default();
-    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "Rocket League", "exes": [r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe"], "source": "Epic" }]), &mut e);
+    // (BF6 installé : sans jeu guetté installé, pas de veille ; audit du 06/12)
+    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "Rocket League", "exes": [r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe"], "source": "Epic" },
+        { "nom": "Battlefield 6", "exes": [r"C:\Jeux\BF6\bf6.exe"], "source": "EA" }]), &mut e);
     faire(&mut b, &ctx, true, 6.0, &mut e);
     assert!(demandes.lock().unwrap().iter().any(|a| a == "fps.demarrer"), "la mesure doit avoir commencé");
     // Le jeu se ferme : juste après le passage qui voit la fin, la veille est redemandée
@@ -356,6 +358,133 @@ fn la_veille_repart_des_la_fin_d_une_partie() {
     faire(&mut b, &ctx, true, 2.0, &mut e);
     let vues = demandes.lock().unwrap().clone();
     assert!(vues.iter().any(|a| a == "fps.veiller"), "veille pas redemandée juste après la partie : {vues:?}");
+}
+
+/// Audit du 06/12 : l'arrêt de la mesure de la partie prend plus de 1 s côté Aide, la demande de veille est remise
+/// (« un arrêt part encore ») ; elle repart 1 s plus tard, pas au passage suivant, 5 s plus tard.
+#[test]
+fn la_veille_remise_par_un_arret_lent_repart_vite() {
+    use nevermind_perf::systeme::Partage;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let ctx = contexte("veille-arret-lent").partage();
+    let veilles: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let refus = Arc::new(AtomicUsize::new(0));
+    let horloge: Arc<Mutex<f64>> = Arc::default();
+    let (v2, r2, h2) = (Arc::clone(&veilles), Arc::clone(&refus), Arc::clone(&horloge));
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        if a == "fps.veiller" {
+            v2.lock().unwrap().push(*h2.lock().unwrap());
+            // (la première demande trouve un arrêt en train de partir)
+            if r2.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(nevermind_noyau::aide::ERREUR_PAUSE.into());
+            }
+        }
+        Ok(json!("ok"))
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let partage = Arc::new(Mutex::new(Partage { progs: vec![], premier_plan: 0 }));
+    let mut s = pc();
+    s.partage = Some(Arc::clone(&partage));
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(
+        &ctx,
+        "jeux-liste",
+        &json!([{ "nom": "Battlefield 6", "exes": [r"C:\Jeux\BF6\bf6.exe"], "source": "EA" }]),
+        &mut e,
+    );
+    let mut tics = 0;
+    while veilles.lock().unwrap().len() < 2 {
+        let d = b.tic(&ctx, true, &mut e).map(|d| d.as_secs_f64()).unwrap_or(1.0);
+        let t = b.horloge.unwrap_or(0.0) + d;
+        b.horloge = Some(t);
+        *horloge.lock().unwrap() = t;
+        tics += 1;
+        assert!(tics < 200, "veille jamais redemandée : {:?}", veilles.lock().unwrap());
+    }
+    let v = veilles.lock().unwrap().clone();
+    assert!(v[1] - v[0] < 2.0, "veille redemandée {} s après le refus : {v:?}", v[1] - v[0]);
+}
+
+/// Audit du 06/12 : la veille des FPS (PresentMon en administrateur) tournait pour bf6.exe même chez qui n'a pas
+/// BF6. Seulement si un jeu guetté est installé ; arrêtée s'il est désinstallé.
+#[test]
+fn pas_de_veille_des_fps_sans_jeu_guette_installe() {
+    use std::sync::{Arc, Mutex};
+    let ctx = contexte("veille-installe").partage();
+    let demandes: Arc<Mutex<Vec<String>>> = Arc::default();
+    let d2 = Arc::clone(&demandes);
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        d2.lock().unwrap().push(a.to_string());
+        Ok(json!("ok"))
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let _ = ctx.ecrire_reglage("LagMeasure", json!(false), false);
+    let mut s = pc();
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    let rl = json!({ "nom": "Rocket League", "exes": [r"C:\Jeux\RocketLeague\Binaries\Win64\RocketLeague.exe"], "source": "Epic" });
+    let bf6 = json!({ "nom": "Battlefield 6", "exes": [r"C:\Jeux\BF6\bf6.exe"], "source": "EA" });
+    b.signal(&ctx, "jeux-liste", &json!([rl]), &mut e);
+    faire(&mut b, &ctx, true, 40.0, &mut e);
+    assert!(!demandes.lock().unwrap().iter().any(|a| a == "fps.veiller"), "{:?}", demandes.lock().unwrap());
+    // BF6 installé : la veille part ; désinstallé : elle est arrêtée
+    b.signal(&ctx, "jeux-liste", &json!([rl, bf6]), &mut e);
+    faire(&mut b, &ctx, true, 10.0, &mut e);
+    assert!(demandes.lock().unwrap().iter().any(|a| a == "fps.veiller"), "{:?}", demandes.lock().unwrap());
+    b.signal(&ctx, "jeux-liste", &json!([rl]), &mut e);
+    faire(&mut b, &ctx, true, 10.0, &mut e);
+    let fin = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !demandes.lock().unwrap().iter().any(|a| a == "fps.arreter") {
+        assert!(std::time::Instant::now() < fin, "veille pas arrêtée : {:?}", demandes.lock().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// 06/12 : la mise à jour de Nevermind par Mindset arrête la tâche de l'Aide et ne la relance pas. Hors partie,
+/// la veille la relance par sa tâche (tâche simulée, jamais schtasks), sans boucle : au plus une fois par minute.
+#[test]
+fn la_veille_relance_l_aide_arretee_sans_boucle() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ctx = contexte("veille-relance-aide");
+    let moi = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    ctx.regler_aide_essai(
+        Some(moi),
+        Some((std::time::Duration::from_millis(300), std::time::Duration::from_millis(300))),
+    );
+    let ctx = ctx.partage();
+    let lancees = Arc::new(AtomicUsize::new(0));
+    let l2 = Arc::clone(&lancees);
+    ctx.tache_aide_essai(Arc::new(move || {
+        l2.fetch_add(1, Ordering::SeqCst);
+        true
+    }))
+    .unwrap();
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let _ = ctx.ecrire_reglage("LagMeasure", json!(false), false);
+    let mut s = pc();
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(
+        &ctx,
+        "jeux-liste",
+        &json!([{ "nom": "Battlefield 6", "exes": [r"C:\Jeux\BF6\bf6.exe"], "source": "EA" }]),
+        &mut e,
+    );
+    faire(&mut b, &ctx, true, 60.0, &mut e);
+    let fin = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while lancees.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < fin, "la tâche de l'Aide n'est pas relancée");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    faire(&mut b, &ctx, true, 60.0, &mut e);
+    assert_eq!(lancees.load(Ordering::SeqCst), 1, "relancée en boucle");
 }
 
 /// Audit du 28/11 : un seul refus (« accès refusé ») marquait un jeu pour toujours. Il en faut deux de suite, sur deux
