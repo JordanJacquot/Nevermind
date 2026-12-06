@@ -456,6 +456,9 @@ fn la_veille_relance_l_aide_arretee_sans_boucle() {
         Some(moi),
         Some((std::time::Duration::from_millis(300), std::time::Duration::from_millis(300))),
     );
+    // (sans droits, comme chez les utilisateurs : en administrateur, Nevermind ne passe pas par l'Aide, et les tests
+    //  GitHub tournent en administrateur)
+    ctx.regler_admin_essai(false).unwrap();
     let ctx = ctx.partage();
     let lancees = Arc::new(AtomicUsize::new(0));
     let l2 = Arc::clone(&lancees);
