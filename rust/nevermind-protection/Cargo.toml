@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 nevermind-noyau = { path = "../nevermind-noyau" }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 # Le module qui parle à Windows (src/windows) : seulement sous Windows. Versions figées (« = »), les mêmes que l'Aide.
 [target.'cfg(windows)'.dependencies]

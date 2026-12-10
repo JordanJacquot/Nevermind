@@ -11,7 +11,7 @@ nevermind-noyau = { path = "../nevermind-noyau" }
 # La règle « fermable », la même que celle de l'Aide et de NevermindPont.dll
 aide-regles = { path = "../aide-regles" }
 # Versions figées (« = ») : les mêmes que Mindcare, déjà dans le cache
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
 
 [target.'cfg(windows)'.dependencies.windows]

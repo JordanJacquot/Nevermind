@@ -15,7 +15,7 @@ essai = []
 # Les règles de l'Aide (le même code que NevermindAide.exe) : nom du canal, tâche, règle « fermable », serveur accepté
 aide-regles = { path = "../aide-regles" }
 # Versions figées (« = ») : une nouvelle version n'entre que par un changement relu.
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # La bibliothèque commune de la suite (dépôt Mindset), à la révision épinglée dans le Cargo.toml de l'espace de
 # travail (la même que Mindcare) : le décodage des fichiers et la reconnaissance d'un fichier pris (json_sur), l'heure
 # locale du PC (heure-locale), la vérification des zips signés (signature : la même que Mindset et Mindcare), les

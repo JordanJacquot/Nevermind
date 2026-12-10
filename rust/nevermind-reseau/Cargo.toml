@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 nevermind-noyau = { path = "../nevermind-noyau" }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 regex = "=1.13.1"
 
 # Le module qui parle à Windows (src/windows) : seulement sous Windows, la même version que l'Aide.

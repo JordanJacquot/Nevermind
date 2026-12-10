@@ -11,7 +11,7 @@ nevermind-noyau = { path = "../nevermind-noyau" }
 # Versions figées (« = »), déjà dans le cache (aucun téléchargement). serde : service.json est lu dans une structure qui
 # ne garde que la plateforme (la clé de stream n'est jamais lue dans une variable).
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 # Le module qui parle à Windows (src/windows) : seulement des lectures, sans droits administrateur (registre en lecture,
 # liste des processus et leur chemin, cartes graphiques par DXGI, taille de l'écran). La même version que l'Aide.

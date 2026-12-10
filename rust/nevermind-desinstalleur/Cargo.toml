@@ -26,7 +26,7 @@ nevermind-pc = { path = "../nevermind-pc" }
 # l'Aide (le code des actions de l'Aide est repris de rust\nevermind-aide, voir src\sur_place.rs)
 aide-regles = { path = "../aide-regles" }
 # Versions figées (« = ») : les mêmes que le reste de l'espace de travail, rien de nouveau dans Cargo.lock
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 suite-commun = { workspace = true }
 windows-registry = "=0.6.1"
 

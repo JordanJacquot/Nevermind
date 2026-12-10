@@ -18,7 +18,7 @@ essai-panique = []
 [dependencies]
 aide-regles = { path = "../aide-regles" }
 # Version figée (« = ») : une nouvelle version n'entre que par un changement relu.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [lints]
 workspace = true

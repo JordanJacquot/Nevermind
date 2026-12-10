@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 nevermind-noyau = { path = "../nevermind-noyau" }
 # Versions figées (« = »), déjà dans le cache (aucun téléchargement).
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 unicode-normalization = "=0.1.24"
 unicode-general-category = "=1.1.0"
 

@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 nevermind-noyau = { path = "../nevermind-noyau" }
 # Versions figées (« = »), les mêmes que Mindcare (déjà dans le cache, aucun téléchargement)
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 indexmap = "=2.14.2"
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
 windows-registry = "=0.6.1"

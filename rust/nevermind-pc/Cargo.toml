@@ -10,7 +10,7 @@ publish.workspace = true
 nevermind-noyau = { path = "../nevermind-noyau" }
 # Les dossiers de Windows que seule l'Aide vide (la même liste que l'Aide)
 aide-regles = { path = "../aide-regles" }
-serde_json = { version = "=1.0.154", features = ["preserve_order", "float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "float_roundtrip"] }
 regex = "=1.13.1"
 
 [target.'cfg(windows)'.dependencies]
