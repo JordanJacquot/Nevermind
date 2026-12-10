@@ -13,7 +13,7 @@ $OrgClassColors = @{
     iop = '#E5484D'; cra = '#46A758'; eniripsa = '#E93D82'; sacrieur = '#B3261E'; ecaflip = '#F5C542'; enutrof = '#C08B3A'
     sram = '#6E56CF'; xelor = '#3E63DD'; feca = '#2EB8D6'; osamodas = '#8D6E4A'; sadida = '#5BB98C'; pandawa = '#12A594'
     roublard = '#A33A3A'; zobal = '#8E4EC6'; steamer = '#0D74CE'; eliotrope = '#00B3C7'; huppermage = '#7C66DC'
-    ouginak = '#D9822B'; forgelance = '#6B7F99'
+    ouginak = '#D9822B'; forgelance = '#6B7F99'; bellaphone = '#E07A5F'
 }
 
 # ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ function Set-OrgOn([bool]$On) {
 # Les logos (images d'Ankama) ne sont jamais dans l'app : téléchargés une fois depuis DofusDB, gardés sur le PC
 # ---------------------------------------------------------------------------
 $OrgBreeds = @{ feca = 1; osamodas = 2; enutrof = 3; sram = 4; xelor = 5; ecaflip = 6; eniripsa = 7; iop = 8; cra = 9; sadida = 10
-    sacrieur = 11; pandawa = 12; roublard = 13; zobal = 14; steamer = 15; eliotrope = 16; huppermage = 17; ouginak = 18; forgelance = 20 }
+    sacrieur = 11; pandawa = 12; roublard = 13; zobal = 14; steamer = 15; eliotrope = 16; huppermage = 17; ouginak = 18; forgelance = 20; bellaphone = 21 }
 $OrgIconDir = Join-Path $DataDir 'organizer'
 
 function Get-OrgBreedId([string]$Class) {

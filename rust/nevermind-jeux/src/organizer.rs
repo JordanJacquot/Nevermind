@@ -595,6 +595,7 @@ const COULEURS: &[(&str, &str)] = &[
     ("huppermage", "#7C66DC"),
     ("ouginak", "#D9822B"),
     ("forgelance", "#6B7F99"),
+    ("bellaphone", "#E07A5F"),
 ];
 
 /// Le numéro de chaque classe ($OrgBreeds).
@@ -618,6 +619,7 @@ const CLASSES: &[(&str, u32)] = &[
     ("huppermage", 17),
     ("ouginak", 18),
     ("forgelance", 20),
+    ("bellaphone", 21),
 ];
 
 /// Le numéro d'une classe (Get-OrgBreedId), 0 si inconnue.
@@ -663,6 +665,13 @@ mod tests {
         assert_eq!(lire_titre("Bob - Dofus 2.70"), ("Bob".into(), String::new()));
         assert_eq!(lire_titre("Dofus"), (String::new(), String::new()));
         assert_eq!(lire_titre("Dofus - 3.0"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn bellaphone() {
+        assert_eq!(lire_titre("Bob - Bellaphone - 3.4.1 - Release"), ("Bob".into(), "Bellaphone".into()));
+        assert_eq!(id_classe("Bellaphone"), 21);
+        assert_eq!(couleur("Bellaphone", "Bob"), "#E07A5F");
     }
 
     #[test]
