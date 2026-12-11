@@ -22,7 +22,11 @@ $racine = Split-Path $PSScriptRoot -Parent
 # gh et git : seul leur code de sortie compte (leurs messages normaux passent par la sortie d'erreur)
 function Invoke-Outil([string]$Exe, [string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'
-    $s = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    # (12/12 : gh répond en UTF-8 ; lu avec l'encodage d'une console Windows classique (850), les accents des noms de
+    # jobs étaient abîmés : chez Jobmind, la publication attendait 40 minutes un job qu'elle ne reconnaissait pas)
+    $avant = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); $s = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" }) }
+    finally { [Console]::OutputEncoding = $avant }
     if ($LASTEXITCODE) { throw "Publication annulée : $Exe $($Arguments -join ' ') a échoué ($(($s | Select-Object -Last 3) -join ' '))" }
     $s
 }
