@@ -243,7 +243,7 @@ jobs:
       # partie. Un cache est figé une fois enregistré (sa clé suit Cargo.lock et la version de Rust, qui mettent tous deux
       # en mode complet) : enregistré par un envoi ciblé, il ne contiendrait que les crates de cet envoi-là.
       - name: "Cache des bibliothèques Rust déjà construites (enregistré seulement en mode complet)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && (needs.cibles.outputs.complet == 'true' || needs.cibles.outputs.crates != '') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "rust -> target"
