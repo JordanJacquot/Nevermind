@@ -95,6 +95,13 @@ foreach ($sorte in 'PowerShell', 'Rust') {
     $canal = "Nevermind-Aide-$moi-$(-join ($h[0..5] | ForEach-Object { $_.ToString('x2') }))"
     $aide = if ($sorte -eq 'Rust') {
         Copy-Item -LiteralPath $Exe -Destination (Join-Path $copie 'NevermindAide.exe')
+        # (11/12 : l'Aide en Rust ne lance PresentMon que si son dossier et celui qui le contient sont protégés, comme
+        # une vraie installation : seuls le système et les administrateurs écrivent, les utilisateurs lisent)
+        foreach ($p in $essai, $copie) {
+            $null = & icacls.exe $p /setowner '*S-1-5-32-544' /T /C /Q
+            $null = & icacls.exe $p /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q
+            if ($LASTEXITCODE) { throw "icacls a échoué sur $p" }
+        }
         Start-Process -FilePath (Join-Path $copie 'NevermindAide.exe') -ArgumentList '-Sid', $moi -PassThru
     } else {
         Start-Process -FilePath $psExe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$copie\fichiers\NevermindAide.ps1`"", '-Sid', $moi -WindowStyle Hidden -PassThru
