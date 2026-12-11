@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 struct FauxWindows {
     lectures_tcp: AtomicU64,
     http: Mutex<Vec<String>>,
+    /// La réponse de rdap.org (aucune : pas de réseau)
+    rdap: Option<String>,
 }
 
 impl LecturesWindows for FauxWindows {
@@ -93,7 +95,7 @@ impl Systeme for FauxWindows {
     }
     fn http(&self, url: &str, _: &str) -> Result<String, String> {
         self.http.lock().unwrap().push(url.into());
-        Err("pas de réseau dans les tests".into())
+        self.rdap.clone().ok_or_else(|| "pas de réseau dans les tests".into())
     }
     fn nom_inverse(&self, _: &str) -> String {
         String::new()
@@ -369,4 +371,83 @@ fn bloquer_un_programme_ne_fige_pas() {
     });
     assert_eq!(derniere, Some(json!("")), "l'attente reste à l'écran après la fin");
     assert_eq!(*demandes.lock().unwrap(), ["pare-feu.bloquer"]);
+}
+
+/// Le fichier ouvert par « un autre programme » (antivirus, sauvegarde), sans partage : illisible tant qu'il est tenu
+#[cfg(windows)]
+fn prendre(p: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap()
+}
+
+/// Audit du 11/12 : lag.json pris au moment de la lecture était lu vide, puis réécrit à la mesure suivante avec
+/// cette seule mesure (tout l'historique perdu). Maintenant : rien n'est écrit tant qu'il n'a pas été lu, et la
+/// mesure faite entre-temps s'ajoute à l'historique quand il redevient lisible.
+#[cfg(windows)]
+#[test]
+fn lag_json_pris_pendant_la_lecture_n_est_pas_ecrase() {
+    let ctx = contexte("bloc-lag-pris");
+    let f = ctx.donnees.join("lag.json");
+    let avant = json!([{ "Id": "ancienne02", "Date": "2026-10-01T20:00:00.0000000+02:00", "Game": "Jeu", "Quick": true, "Seconds": 30, "Etw": false,
+        "Stats": { "ref": { "Med": 12, "P95": 15, "Jit": 1, "Loss": 0, "Dead": false } },
+        "Diag": { "Level": "ok", "Title": "Ta connexion était stable", "Findings": [] } }])
+    .to_string();
+    std::fs::write(&f, &avant).unwrap();
+    let mut b = BlocTrafic::avec_systeme(Arc::new(FauxWindows::default()));
+    let mut e = Effets::default();
+    let tenu = prendre(&f);
+    let _ = b.pages(&ctx, "jeux");
+    // Un test rapide fini pendant que le fichier est encore pris : gardé en mémoire, rien d'écrit
+    assert!(b.action(&ctx, "lag-test", &Value::Null, &mut e));
+    std::thread::sleep(std::time::Duration::from_millis(6500));
+    b.arreter_lag(&ctx, &mut e);
+    drop(tenu);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), avant, "lag.json pris pendant la lecture a été écrasé");
+    // Le fichier redevient lisible : l'historique est relu, la nouvelle mesure ajoutée après lui
+    let _ = b.pages(&ctx, "jeux");
+    let relu: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    let ids: Vec<&str> = relu.as_array().unwrap().iter().map(|s| s["Id"].as_str().unwrap_or("")).collect();
+    assert_eq!(ids.len(), 2, "{relu}");
+    assert_eq!(ids[0], "ancienne02", "{relu}");
+    let _ = std::fs::remove_dir_all(&ctx.donnees);
+}
+
+/// Audit du 11/12 : serveurs.json pris au moment de la lecture donnait un annuaire vide marqué « chargé », réécrit
+/// au premier propriétaire trouvé (toutes les adresses connues perdues)
+#[cfg(windows)]
+#[test]
+fn serveurs_json_pris_pendant_la_lecture_n_est_pas_ecrase() {
+    let ctx = contexte("bloc-annuaire-pris");
+    let _ = ctx.ecrire_reglage("TrafficLookup", json!(true), false);
+    let f = ctx.donnees.join("serveurs.json");
+    let jour = nevermind_trafic::dates::maintenant().iso_jour();
+    let (s, fin) = (nevermind_trafic::ip::hex("8.8.8.0"), nevermind_trafic::ip::hex("8.8.8.255"));
+    let avant =
+        json!([{ "S": s, "E": fin, "O": "Ancien Proprietaire", "C": "US", "N": "ANCIEN", "D": jour }]).to_string();
+    std::fs::write(&f, &avant).unwrap();
+    let rdap = json!({ "name": "EXEMPLE", "country": "FR", "startAddress": "20.0.0.0", "endAddress": "20.255.255.255",
+        "entities": [{ "roles": ["registrant"], "vcardArray": ["vcard", [["fn", {}, "text", "Exemple Hebergement"], ["kind", {}, "text", "org"]]] }] });
+    let w = Arc::new(FauxWindows { rdap: Some(rdap.to_string()), ..Default::default() });
+    let mut b = BlocTrafic::avec_systeme(w.clone());
+    let mut e = Effets::default();
+    let tenu = prendre(&f);
+    assert!(b.action(&ctx, "clic:BtnTraffic", &Value::Null, &mut e));
+    drop(tenu);
+    // (les réponses de l'annuaire arrivent en arrière-plan, 400 ms entre deux adresses)
+    let mut relu = Value::Null;
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // (arrêter puis relancer la surveillance : un passage tout de suite, qui reçoit les réponses)
+        let _ = b.action(&ctx, "clic:BtnTraffic", &Value::Null, &mut e);
+        let _ = b.action(&ctx, "clic:BtnTraffic", &Value::Null, &mut e);
+        relu = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        if relu.as_array().is_some_and(|l| l.len() >= 2) {
+            break;
+        }
+    }
+    assert!(!w.http.lock().unwrap().is_empty(), "aucune demande à l'annuaire");
+    let noms: Vec<&str> = relu.as_array().unwrap().iter().map(|x| x["O"].as_str().unwrap_or("")).collect();
+    assert!(noms.contains(&"Ancien Proprietaire"), "serveurs.json pris pendant la lecture a été écrasé : {relu}");
+    assert!(noms.contains(&"Exemple Hebergement"), "{relu}");
+    let _ = std::fs::remove_dir_all(&ctx.donnees);
 }

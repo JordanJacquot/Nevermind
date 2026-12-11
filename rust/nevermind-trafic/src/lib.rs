@@ -113,6 +113,8 @@ pub struct BlocTrafic {
     debut: Instant,
     annuaire: Annuaire,
     sessions: Option<Vec<Value>>,
+    /// lag.json a été lu (pris par un autre programme : relu au prochain besoin, jamais réécrit avant)
+    sessions_lues: bool,
     lag: Option<Session>,
     /// La trace réseau de la mesure n'a pas pu démarrer, l'Aide dormait : reprise quand elle écoute (lot F)
     trace_a_reprendre: bool,
@@ -148,6 +150,7 @@ impl Default for BlocTrafic {
             debut: Instant::now(),
             annuaire: Annuaire::default(),
             sessions: None,
+            sessions_lues: false,
             lag: None,
             trace_a_reprendre: false,
             lieux: HashMap::new(),
@@ -307,31 +310,59 @@ impl BlocTrafic {
         Self::bool_reglage(ctx, "LagPays", false)
     }
 
-    fn charger_annuaire(&mut self, ctx: &Contexte) {
+    /// Lit serveurs.json une fois ; `false` s'il est pris par un autre programme (antivirus, sauvegarde) : rien n'est
+    /// marqué « chargé », il sera relu au prochain besoin (audit du 11/12 : un annuaire vide était gardé, puis
+    /// réécrit par-dessus le fichier)
+    fn charger_annuaire(&mut self, ctx: &Contexte) -> bool {
         if self.annuaire.charge {
-            return;
+            return true;
         }
-        let v = fichiers::lire(&ctx.donnees.join("serveurs.json"), &|m| ctx.journal(m))
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null);
-        self.annuaire = Annuaire::depuis(&v, crate::dates::maintenant().jours());
+        let chemin = ctx.donnees.join("serveurs.json");
+        match fichiers::lire(&chemin, &|m| ctx.journal(m)) {
+            Ok(v) => {
+                let mut a = Annuaire::depuis(&v.unwrap_or(Value::Null), crate::dates::maintenant().jours());
+                // (les propriétaires trouvés pendant que le fichier était pris : gardés, et enregistrés maintenant)
+                let attente = std::mem::take(&mut self.annuaire.entrees);
+                let a_ecrire = !attente.is_empty();
+                for e in attente {
+                    a.ajouter(e);
+                }
+                self.annuaire = a;
+                if a_ecrire {
+                    let _ = fichiers::ecrire(&chemin, &self.annuaire.json());
+                }
+                true
+            }
+            Err(()) => {
+                ctx.journal("Trafic: annuaire des serveurs illisible pour l'instant (pris par un autre programme)");
+                false
+            }
+        }
     }
 
     fn sauver_annuaire(&mut self, ctx: &Contexte) {
+        // (jamais par-dessus un fichier qui n'a pas pu être lu)
+        if !self.charger_annuaire(ctx) {
+            return;
+        }
         let v = self.annuaire.json();
         let _ = fichiers::ecrire(&ctx.donnees.join("serveurs.json"), &v);
     }
 
-    /// `Get-LagSessions` (avec les anciennes mesures corrigées une fois)
+    /// `Get-LagSessions` (avec les anciennes mesures corrigées une fois). lag.json pris par un autre programme : les
+    /// mesures finies entre-temps restent en mémoire, sans rien écrire, et le fichier est relu au prochain besoin
+    /// (audit du 11/12 : une liste vide était gardée, puis réécrite par-dessus l'historique)
     fn sessions(&mut self, ctx: &Contexte) -> &mut Vec<Value> {
-        if self.sessions.is_none() {
-            let mut l: Vec<Value> = Vec::new();
-            match fichiers::lire(&ctx.donnees.join("lag.json"), &|m| ctx.journal(m)) {
-                Ok(Some(v)) => l = valeur::liste(&v).into_iter().filter(valeur::vrai).collect(),
-                Ok(None) => {}
-                Err(()) => ctx.journal("Lag: historique illisible (pris par un autre programme)"),
-            }
+        if !self.sessions_lues {
+            let mut l: Vec<Value> = match fichiers::lire(&ctx.donnees.join("lag.json"), &|m| ctx.journal(m)) {
+                Ok(Some(v)) => valeur::liste(&v).into_iter().filter(valeur::vrai).collect(),
+                Ok(None) => Vec::new(),
+                Err(()) => {
+                    ctx.journal("Lag: historique illisible pour l'instant (pris par un autre programme)");
+                    return self.sessions.get_or_insert_with(Vec::new);
+                }
+            };
+            let attente = self.sessions.take().unwrap_or_default();
             let mut refaits = 0;
             for s in l.iter_mut() {
                 let vieux = valeur::liste(valeur::champ(valeur::champ(s, "Diag"), "Findings")).iter().any(|f| {
@@ -344,9 +375,15 @@ impl BlocTrafic {
                     refaits += 1;
                 }
             }
+            // (les mesures finies pendant que le fichier était pris : ajoutées après l'historique)
+            let a_ecrire = !attente.is_empty();
+            l.extend(attente);
             self.sessions = Some(l);
+            self.sessions_lues = true;
             if refaits > 0 {
                 ctx.journal(&format!("Lag: {refaits} ancienne(s) mesure(s) corrigée(s) (serveur de connexion pris pour le serveur de la partie)"));
+            }
+            if refaits > 0 || a_ecrire {
                 self.sauver_sessions(ctx);
             }
         }
@@ -354,7 +391,13 @@ impl BlocTrafic {
     }
 
     fn sauver_sessions(&mut self, ctx: &Contexte) {
-        let l = self.sessions(ctx);
+        let _ = self.sessions(ctx);
+        if !self.sessions_lues {
+            // (jamais par-dessus un historique qui n'a pas pu être lu : la mesure attend en mémoire)
+            ctx.journal("Lag: mesure gardée pour l'instant, enregistrée quand lag.json pourra être lu");
+            return;
+        }
+        let l = self.sessions.get_or_insert_with(Vec::new);
         while l.len() > 30 {
             l.remove(0);
         }
