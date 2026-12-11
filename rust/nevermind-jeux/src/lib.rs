@@ -1555,6 +1555,14 @@ impl Bloc for BlocJeux {
                             });
                         }
                     }
+                } else if let Some(k) = num("fps-oublier:") {
+                    // « Ne plus guetter ce jeu » : le k-ième jeu de la liste montrée (pages::jeux_guettes)
+                    if let Some(x) = ctx.fps_veille_jeux().get(k)
+                        && ctx.oublier_fps_veille(x)
+                    {
+                        self.statut(effets, "Ce jeu n'est plus guetté : la mesure des FPS démarrera avec lui.");
+                        effets.ajouter(Effet::Rafraichir);
+                    }
                 } else if let Some(x) = id.strip_prefix("fps-diag:") {
                     self.geste_diagnostic(ctx, x, effets);
                 } else if let Some(x) = id.strip_prefix("fps:") {

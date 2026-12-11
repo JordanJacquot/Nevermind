@@ -22,6 +22,28 @@ fn coin(c: &str) -> &'static str {
     }
 }
 
+/// Les jeux marqués « anti-triche » (la mesure des FPS démarre avant eux), chacun avec « Ne plus guetter ce jeu »
+/// (choix de Jordan du 11/12 : un jeu avait été marqué à tort, et rien ne permettait de l'enlever). Un jeu connu
+/// d'office (BF6) mais pas installé n'est pas montré.
+pub fn jeux_guettes(ctx: &Contexte, tous: &[Jeu]) -> Vec<Value> {
+    let mut lignes = Vec::new();
+    for (k, exe) in ctx.fps_veille_jeux().into_iter().enumerate() {
+        let base = exe.strip_suffix(".exe").unwrap_or(&exe).to_string();
+        let jeu = tous.iter().find(|g| g.exes.iter().any(|e| texte::nom_sans_extension(e).eq_ignore_ascii_case(&base)));
+        if jeu.is_none() && nevermind_noyau::aide::FPS_VEILLE_CONNUS.contains(&exe.as_str()) {
+            continue;
+        }
+        let nom = jeu.map(|g| g.nom.clone()).unwrap_or(base);
+        lignes.push(json!({ "type": "ligne", "icone": "jauge", "couleur": "doux", "texte": nom,
+            "note": "Son anti-triche bloque la mesure des FPS si elle démarre après lui : Nevermind la lance avant le jeu.",
+            "bouton": { "id": format!("fps-oublier:{k}"), "texte": "Ne plus guetter ce jeu", "style": "second" } }));
+    }
+    if !lignes.is_empty() {
+        lignes.insert(0, json!({ "type": "titre", "texte": "Jeux à anti-triche" }));
+    }
+    lignes
+}
+
 pub fn pages(b: &mut BlocJeux, ctx: &Contexte, ecran: &str) -> Map<String, Value> {
     let mut pages = Map::new();
     let tous: Vec<Jeu> = if b.jeux.is_some() { b.bibliotheque() } else { Vec::new() };
@@ -135,6 +157,7 @@ pub fn pages(b: &mut BlocJeux, ctx: &Contexte, ecran: &str) -> Map<String, Value
         { "texte": "Mesurer mes FPS quand je joue", "note": "Automatique pour tes jeux (Steam, Epic, Ubisoft, EA, Battle.net, Riot, GOG, Xbox...). Pour un autre jeu : Ctrl + Maj + F pendant la partie.", "bascule": { "id": "fps-mesure", "oui": mesure } },
         { "texte": "Le compteur par-dessus le jeu", "note": format!("Compteur à l'écran : {texte_compteur}."), "lien": { "id": "overlay", "texte": "Régler le compteur" } }
     ] })];
+    blocs_fps.extend(jeux_guettes(ctx, &tous));
     if !ctx.appli.join("outils-tiers").join("PresentMon.exe").exists() {
         blocs_fps.push(
             json!({ "type": "note", "texte": "PresentMon est absent du dossier de Nevermind : réinstalle Nevermind." }),

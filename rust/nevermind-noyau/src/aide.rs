@@ -1161,13 +1161,59 @@ impl Contexte {
         } else if let Some(v) = self.reglage("FpsVeille") {
             l.push(texte_ps(&v));
         }
+        let oublies = self.fps_veille_oublies();
         let mut vu = Vec::new();
         for x in l.into_iter().filter(|x| !x.is_empty()).map(|x| x.to_lowercase()) {
-            if !vu.contains(&x) {
+            if !vu.contains(&x) && !oublies.contains(&x) {
                 vu.push(x);
             }
         }
         vu
+    }
+
+    /// Les jeux que l'utilisateur ne veut plus voir guettés (« Ne plus guetter ce jeu »), en minuscules : ni la règle
+    /// des deux refus, ni l'anti-triche EA repéré, ni la liste connue d'office ne les remettent
+    pub fn fps_veille_oublies(&self) -> Vec<String> {
+        match self.reglage(FPS_VEILLE_OUBLIES) {
+            Some(Value::Array(a)) => {
+                a.iter().map(texte_ps).filter(|x| !x.is_empty()).map(|x| x.to_lowercase()).collect()
+            }
+            Some(Value::String(s)) if !s.is_empty() => vec![s.to_lowercase()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// « Ne plus guetter ce jeu » (choix de Jordan du 11/12) : le jeu sort de la veille et de la liste des jeux marqués
+    /// « anti-triche », son compte de refus est oublié, et il n'y revient plus de lui-même. Faux si le nom est vide.
+    pub fn oublier_fps_veille(&self, exe: &str) -> bool {
+        let mut e = exe.trim().to_lowercase();
+        if e.is_empty() || e == ".exe" {
+            return false;
+        }
+        if !e.ends_with(".exe") {
+            e.push_str(".exe");
+        }
+        let l: Vec<Value> = match self.reglage("FpsVeille") {
+            Some(Value::Array(a)) => a,
+            Some(Value::Null) | None => Vec::new(),
+            Some(v) => vec![v],
+        };
+        let reste: Vec<Value> = l.into_iter().filter(|v| texte_ps(v).to_lowercase() != e).collect();
+        let _ = self.ecrire_reglage("FpsVeille", Value::Array(reste), false);
+        let mut oublies = self.fps_veille_oublies();
+        if !oublies.contains(&e) {
+            oublies.push(e.clone());
+            let _ = self.ecrire_reglage(FPS_VEILLE_OUBLIES, json!(oublies), false);
+        }
+        if let Some(Value::Object(mut m)) = self.reglage(FPS_REFUS)
+            && m.remove(&e).is_some()
+        {
+            let _ = self.ecrire_reglage(FPS_REFUS, Value::Object(m), false);
+        }
+        self.journal(&format!(
+            "Mesure des FPS : {e} n'est plus guetté avant son lancement (demandé par l'utilisateur)"
+        ));
+        true
     }
 
     /// `Add-FpsVeilleJeu` : ce jeu refuse une mesure démarrée après lui ; elle sera lancée avant lui la prochaine fois
@@ -1176,7 +1222,7 @@ impl Contexte {
         if !e.ends_with(".exe") {
             e.push_str(".exe");
         }
-        if self.fps_veille_jeux().contains(&e) {
+        if self.fps_veille_jeux().contains(&e) || self.fps_veille_oublies().contains(&e) {
             return;
         }
         let mut l: Vec<Value> = match self.reglage("FpsVeille") {
@@ -1204,7 +1250,7 @@ impl Contexte {
         };
         let exe = avec_exe(exe);
         let guettes = self.fps_veille_jeux();
-        if guettes.contains(&exe) {
+        if guettes.contains(&exe) || self.fps_veille_oublies().contains(&exe) {
             return;
         }
         let ouverts: Vec<String> = ouverts.iter().map(|n| avec_exe(n)).collect();
@@ -1249,6 +1295,9 @@ impl Contexte {
 
 /// Réglage : les jeux qui ont refusé une mesure une fois (programme, nombre de refus de suite)
 pub const FPS_REFUS: &str = "FpsRefus";
+
+/// Réglage : les jeux que l'utilisateur ne veut plus voir guettés avant leur lancement (« Ne plus guetter ce jeu »)
+pub const FPS_VEILLE_OUBLIES: &str = "FpsVeilleOublies";
 
 /// `Test-FpsRefus` : un refus de Windows (anti-triche), message de PresentMon ou de l'Aide
 pub fn fps_refus(erreur: &str) -> bool {

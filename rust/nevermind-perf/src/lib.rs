@@ -35,8 +35,6 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use systeme::{Compteur, EtatCompteur, Programme, Systeme};
 
-/// Les jeux dont l'anti-triche refuse une mesure démarrée après eux, connus d'avance ($FpsVeilleConnus)
-const VEILLE_CONNUS: [&str; 1] = ["bf6.exe"];
 /// Réglage : les jeux qui ont refusé une mesure une fois (programme, nombre de refus de suite)
 const REFUS: &str = nevermind_noyau::aide::FPS_REFUS;
 /// La page des gestes automatiques du mode jeu, dans « Attends la fin de « Début de partie » (Mode jeu) »
@@ -514,15 +512,10 @@ impl BlocPerf {
     // -----------------------------------------------------------------------
     // Veille de l'Aide avant les jeux à anti-triche (Update-FpsVeille)
     // -----------------------------------------------------------------------
+    /// Les jeux guettés : ceux connus d'office et ceux du réglage FpsVeille, moins ceux que l'utilisateur ne veut plus
+    /// voir guettés (« Ne plus guetter ce jeu », 11/12 ; la liste est celle du noyau, la même pour la trace réseau)
     fn veille_jeux(ctx: &Contexte) -> Vec<String> {
-        let mut l: Vec<String> = VEILLE_CONNUS.iter().map(|s| s.to_string()).collect();
-        for x in liste(ctx.reglage("FpsVeille").as_ref()) {
-            let n = ch(Some(&x)).to_lowercase();
-            if !n.is_empty() && !l.contains(&n) {
-                l.push(n);
-            }
-        }
-        l
+        ctx.fps_veille_jeux()
     }
 
     /// Update-FpsVeille (hors partie, toutes les 5 s) : la veille de la mesure des FPS (`fps.veiller`) ET de la trace
@@ -662,7 +655,9 @@ impl BlocPerf {
                 || sys.fichier_existe(&format!(r"{d}\EAAntiCheat.Installer.exe"))
                 || sys.dossier_existe(&format!(r"{d}\EAAntiCheat"))
         });
-        let nouveaux: Vec<String> = trouves.into_iter().filter(|n| !deja.contains(n)).take(place).collect();
+        let oublies = ctx.fps_veille_oublies();
+        let nouveaux: Vec<String> =
+            trouves.into_iter().filter(|n| !deja.contains(n) && !oublies.contains(n)).take(place).collect();
         if nouveaux.is_empty() {
             return;
         }
