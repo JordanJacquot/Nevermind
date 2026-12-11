@@ -380,8 +380,25 @@ impl Contexte {
 
     fn ecrire_reglage_ici(&self, nom: &str, valeur: Value, exiger: bool) -> Result<(), String> {
         self.charger_reglages();
+        let notes = std::cell::RefCell::new(Vec::new());
         let erreur = {
             let mut r = verrou(&self.reglages);
+            // (le fichier n'a pas pu être lu, pris par un autre programme : il est relu d'abord. Lu cette fois, ce qui
+            //  a été changé depuis le démarrage passe par-dessus et il peut de nouveau être écrit ; toujours pris, il
+            //  reste bloqué et n'est pas écrasé)
+            if !self.sans_disque {
+                let chemin = self.fichier_reglages();
+                let mut i = verrou(&self.interne);
+                if i.fichiers.est_bloque(&chemin) {
+                    let lu = i.fichiers.lire_json(&chemin, &|m: &str| notes.borrow_mut().push(m.to_string()));
+                    if !i.fichiers.est_bloque(&chemin)
+                        && let Some(Value::Object(mut relu)) = lu
+                    {
+                        relu.extend(r.take().unwrap_or_default());
+                        *r = Some(relu);
+                    }
+                }
+            }
             let m = r.get_or_insert_with(Map::new);
             let avant = m.insert(nom.to_string(), valeur);
             let copie = Value::Object(m.clone());
@@ -408,6 +425,9 @@ impl Contexte {
                 }
             }
         };
+        for n in notes.into_inner() {
+            self.journal(&n);
+        }
         if let Some(e) = erreur {
             self.journal(&format!("Écriture des préférences impossible: {e}"));
             if exiger {

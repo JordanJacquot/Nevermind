@@ -225,9 +225,7 @@
                 },
                 {
                     "journal":  [
-                                    "Fichier illisible pour l\u0027instant (\u003cdossier\u003e\\parametres.json) : Exception lors de l\u0027appel de « ReadAllText » avec « 2 » argument(s) : « Le processus ne peut pas accéder au fichier \u0027\u003cdossier\u003e\\parametres.json\u0027, car il est en cours d\u0027utilisation par un autre processus. »",
-                                    "Écriture des préférences impossible: parametres.json n\u0027a pas pu être lu : il n\u0027est pas réécrit",
-                                    "Écriture des préférences impossible: parametres.json n\u0027a pas pu être lu : il n\u0027est pas réécrit"
+                                    "Fichier illisible pour l\u0027instant (\u003cdossier\u003e\\parametres.json) : Exception lors de l\u0027appel de « ReadAllText » avec « 2 » argument(s) : « Le processus ne peut pas accéder au fichier \u0027\u003cdossier\u003e\\parametres.json\u0027, car il est en cours d\u0027utilisation par un autre processus. »"
                                 ],
                     "avant":  {
                                   "parametres.json":  "eyJBIjoxfQ=="
@@ -256,21 +254,22 @@
                                            "valeur":  "[1]",
                                            "op":  "ecrire",
                                            "nom":  "C",
-                                           "erreur":  "Nevermind n\u0027a pas pu noter l\u0027état d\u0027origine (son fichier de préférences est pris par un autre programme) : rien n\u0027a été changé. Réessaie dans un instant.",
+                                           "erreur":  null,
                                            "exiger":  true
                                        },
                                        {
-                                           "valeur":  "0",
+                                           "valeur":  "1",
                                            "defaut":  "0",
                                            "op":  "lire",
                                            "nom":  "C"
                                        }
                                    ],
                     "fichiers":  [
-                                     "parametres.json"
+                                     "parametres.json",
+                                     "parametres.json.bak"
                                  ],
-                    "parametres":  "{\"A\":1}",
-                    "nom":  "pris au démarrage : jamais réécrit"
+                    "parametres":  "{\"A\":2,\"C\":[1]}",
+                    "nom":  "pris au démarrage puis lâché : relu avant toute écriture (écart voulu avec PowerShell, audit du 06/12)"
                 },
                 {
                     "journal":  [
