@@ -53,17 +53,40 @@ function Get-VerdictTests($Executions, [scriptblock]$Complet) {
     'vert'
 }
 
-# 1. Les tests de GitHub de ce commit (60 minutes au plus)
+# Les tests d'une exécution ont-ils tourné en entier ? (tests.yml ne fait tourner, à chaque envoi, que ce qui est touché ;
+# le job « Contrat », avec le vrai Mindset, ne tourne qu'en mode complet : réussi = suite complète au vert)
+$TestsComplets = {
+    param([string]$Id)
+    $j = (Invoke-Outil gh @('run', 'view', $Id, '--repo', $Depot, '--json', 'jobs')) -join "`n" | ConvertFrom-Json
+    [bool]@($j.jobs | Where-Object { [string]$_.name -eq 'Contrat' -and $_.conclusion -eq 'success' }).Count
+}
+
+# 1. Les tests de GitHub de ce commit, en entier (60 minutes au plus)
 if (-not $SansTest) {
     $limite = (Get-Date).AddMinutes(60)
+    $relance = $false
     while ($true) {
         $t = @(Get-Executions 'tests.yml')
-        $v = Get-VerdictTests $t
-        if ($v -eq 'vert') { Write-Host "Tests de GitHub du commit $commit : réussis à la dernière exécution ($($t[0].url))."; break }
+        $v = Get-VerdictTests $t $TestsComplets
+        if ($v -eq 'vert') { Write-Host "Tests de GitHub du commit $commit : réussis en entier à la dernière exécution ($($t[0].url))."; break }
+        # (seulement une partie a tourné : la suite complète est lancée sur ce commit, une fois, puis attendue)
+        if ($v -eq 'incomplet' -and -not $Essai) {
+            if ($relance) { throw "Publication annulée : les tests de GitHub du commit $commit n'ont pas tourné en entier : $($t[0].url)" }
+            $branche = ((Invoke-Outil git @('-C', $racine, 'rev-parse', '--abbrev-ref', 'HEAD')) -join '').Trim()
+            if ($branche -eq 'HEAD') { throw 'Publication annulée : aucune branche en cours (HEAD détaché).' }
+            Write-Host "Tests de GitHub du commit $commit : seulement une partie a tourné. Lancement de la suite complète..."
+            $null = Invoke-Outil gh @('workflow', 'run', 'tests.yml', '--repo', $Depot, '--ref', $branche, '-f', 'complet=true')
+            $relance = $true
+            # (le temps que GitHub montre la nouvelle exécution)
+            $vue = (Get-Date).AddMinutes(2)
+            while ((Get-Date) -lt $vue -and @(Get-Executions 'tests.yml').Count -le $t.Count) { Start-Sleep -Seconds 10 }
+            continue
+        }
         if ($Essai) {
             $etat = switch ($v) {
                 'en cours' { 'en cours' }
                 'rouge' { "ratés à la dernière exécution ($($t[0].conclusion))" }
+                'incomplet' { 'passés, mais pas en entier (tests ciblés)' }
                 default { 'pas lancés (commit pas envoyé ?)' }
             }
             Write-Host "Essai : tests de GitHub du commit $commit $etat. Une vraie publication attendrait qu'ils réussissent." -ForegroundColor Yellow

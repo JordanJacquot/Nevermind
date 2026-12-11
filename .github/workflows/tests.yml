@@ -1,16 +1,64 @@
 # Vérifications automatiques à chaque envoi (push) et à chaque demande de fusion (pull request).
 # Tout tourne dans Windows PowerShell 5.1, comme l'appli. Pas de fenêtre, rien n'est installé ni modifié sur le PC.
+#
+# Tests ciblés : le job « Ce qui est à retester » (outils\cibles-ci.ps1) regarde les fichiers changés depuis l'envoi
+# précédent et ne fait tourner que ce qui les teste : les crates Rust changées et celles qui en dépendent, les scripts de
+# test PowerShell qui lisent ces fichiers. Toujours, car rapides : vérifications du dépôt, changement de nom, règles
+# Tauri, cargo fmt, cargo deny. Mode complet (tout, comme avant : constructions de publication, zip, construction
+# d'essai, contrat avec le vrai Mindset) : Cargo.lock, Cargo.toml du workspace, rust-toolchain.toml, deny.toml, .github,
+# numéro de version (commit de version de outils\publier.ps1), nouvelle branche ou tag, ou lancement à la main
+# (« complet », coché par défaut). outils\zip-rust-github.ps1 n'accepte, avant une publication, que des tests complets.
 name: Tests
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      complet:
+        description: "Tout retester (constructions de publication, zip, contrat avec le vrai Mindset)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
+  cibles:
+    name: "Ce qui est à retester"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      complet: ${{ steps.cibles.outputs.complet }}
+      crates: ${{ steps.cibles.outputs.crates }}
+      etapes: ${{ steps.cibles.outputs.etapes }}
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0   # (le commit de l'envoi précédent, pour la liste des fichiers changés)
+
+      - name: "Fichiers changés depuis l'envoi précédent (outils/cibles-ci.ps1)"
+        id: cibles
+        env:
+          EVENEMENT: ${{ github.event_name }}
+          AVANT: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          APRES: ${{ github.sha }}
+          COMPLET_DEMANDE: ${{ inputs.complet }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENEMENT -eq 'workflow_dispatch') {
+            # (lancement à la main : tout, sauf si « complet » est décoché ; alors ce que change le dernier commit)
+            if ($env:COMPLET_DEMANDE -ne 'false') { $null = & ./outils/cibles-ci.ps1 -Complet -Raison 'lancement à la main' }
+            else { $null = & ./outils/cibles-ci.ps1 -Avant "$($env:APRES)~1" -Apres $env:APRES }
+          } elseif (-not $env:AVANT) { $null = & ./outils/cibles-ci.ps1 -Complet -Raison 'pas de commit de comparaison' }
+          else { $null = & ./outils/cibles-ci.ps1 -Avant $env:AVANT -Apres $env:APRES }
+          exit 0
+
   tests:
+    needs: cibles
     runs-on: windows-latest
     defaults:
       run:
@@ -22,6 +70,7 @@ jobs:
           fetch-depth: 0   # (contre-épreuves : l'ancien code est relu dans git)
 
       - name: Analyse du code (PSScriptAnalyzer, erreurs seulement)
+        if: ${{ contains(needs.cibles.outputs.etapes, ',analyse,') }}
         run: |
           $ErrorActionPreference = 'Stop'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -35,8 +84,9 @@ jobs:
           Write-Host 'Aucune erreur trouvée par PSScriptAnalyzer.'
 
       # (passage en Rust, étape 1a : la version de Nevermind qui se sert de NevermindPont.dll, et ses tests, en ont besoin ;
-      # sans rust/nevermind-pont, rien à faire)
+      # sans rust/nevermind-pont, rien à faire. Tests ciblés : seulement pour les étapes qui s'en servent)
       - name: "NevermindPont.dll construite (outils/construire-pont.ps1, si rust/nevermind-pont existe)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',pont-dll,') }}
         run: |
           if (-not (Test-Path -LiteralPath 'rust\nevermind-pont\Cargo.toml')) { Write-Host 'Pas de rust\nevermind-pont : rien à construire.'; exit 0 }
           Push-Location rust; rustup toolchain install; $code = $LASTEXITCODE; Pop-Location
@@ -57,89 +107,107 @@ jobs:
           exit $LASTEXITCODE
 
       - name: "Tests de l'Aide administrateur (mode vérification, rien n'est modifié ; fermer seulement un programme du compte et de la session)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',aide,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-aide.ps1
           exit $LASTEXITCODE
 
       - name: "Aide face à un environnement piégé (faux modules PowerShell, faux dossiers de Windows, canal limité à 64 Ko et 5 s)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',aide-environnement,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-aide-environnement.ps1
           exit $LASTEXITCODE
 
       - name: "Aide en SYSTEM (seulement la tâche SYSTEM de l'utilisateur, sinon la demande de Windows ; canal, aide-temp, aucune fenêtre ; résultat inconnu si Defender n'est pas lu)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',aide-systeme,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-aide-systeme.ps1
           exit $LASTEXITCODE
 
       - name: "Déclarations des corrections (valeurs montrées avant confirmation, faux registre)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',declarations,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-declarations.ps1
           exit $LASTEXITCODE
 
       - name: "Contrôle de PresentMon (signature Intel, rien n'est lancé)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',presentmon,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-presentmon.ps1
           exit $LASTEXITCODE
 
       - name: "Désinstalleur (choix des données, faux dossier, rien n'est supprimé sur le PC)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',desinstallation,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-desinstallation.ps1
           exit $LASTEXITCODE
 
       - name: "Données jamais perdues (fichier abîmé, copie de secours, « Tout restaurer » avec une Aide muette)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',donnees,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-donnees.ps1
           exit $LASTEXITCODE
 
       - name: "Page RAM (regroupement par appli, étiquettes, alertes, rapport, fausses données)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',memoire,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-memoire.ps1
           exit $LASTEXITCODE
 
       - name: "Restes de jeux Steam (bibliothèque au nom accentué, fiche verrouillée, fiches relues avant de supprimer, rien de récent supprimé, fausse bibliothèque)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',bibliotheque,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-bibliotheque.ps1
           exit $LASTEXITCODE
 
       - name: "Sécurité (tâches pas désactivées dites comme telles, jamais « Aucune menace » sans résultat lu, fausses commandes)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',securite,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-securite.ps1
           exit $LASTEXITCODE
 
       - name: "Fluidité en partie (écoute de la souris sur son propre fil, Aide qui tient quand ses connexions sont prises, minuteurs qui ne s'empilent plus)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',fluidite,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-fluidite.ps1
           exit $LASTEXITCODE
 
       - name: "Réseau (anciens serveurs plus pingés, box des autres joueurs écartées, suite Mindset non suspecte, trace en veille seulement avec BF6, petits textes)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',reseau,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-reseau.ps1
           exit $LASTEXITCODE
 
       - name: "Mesure des FPS (jeux à anti-triche EA guettés avant leur lancement, message clair, compteur caché en plein écran exclusif, bulles une à une, longues parties)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',fps,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-fps.ps1
           exit $LASTEXITCODE
 
       - name: "Panneau et fiche de l'écran (détail du trafic et « Ce que Windows envoie à Microsoft » rouverts après un départ par un onglet)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',panneau,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-panneau.ps1
           exit $LASTEXITCODE
 
       - name: "Thème (copie gérée par Mindset : aucun choix, renvoi vers Mindset, suite.json jamais écrit ; copie autonome : choix et import)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',theme,') }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-theme.ps1
           exit $LASTEXITCODE
 
       - name: "NevermindPont.dll vue depuis Nevermind (outils/tester-pont.ps1, s'il existe : corpus, DLL absente ou abîmée, erreur Rust rattrapée)"
+        if: ${{ contains(needs.cibles.outputs.etapes, ',pont,') }}
         run: |
           if (-not (Test-Path -LiteralPath 'outils\tester-pont.ps1')) { Write-Host 'Pas de tester-pont.ps1 : rien à faire.'; exit 0 }
           powershell -NoProfile -ExecutionPolicy Bypass -File outils\tester-pont.ps1
           exit $LASTEXITCODE
 
   # Le Rust de Nevermind (passage en Rust, étape 1a : NevermindAide.exe). Tant que rust\Cargo.toml n'existe pas, rien à
-  # faire : le job reste vert.
+  # faire : le job reste vert. Tests ciblés : cargo test et clippy sur les seules crates données par « Ce qui est à
+  # retester » ; constructions release, de publication et d'essai, zip : seulement en mode complet.
   rust:
+    needs: cibles
     runs-on: windows-latest
     defaults:
       run:
@@ -147,6 +215,8 @@ jobs:
         working-directory: rust
     env:
       CARGO_TERM_COLOR: never
+      COMPLET: ${{ needs.cibles.outputs.complet }}
+      CRATES: ${{ needs.cibles.outputs.crates }}
     steps:
       - name: Récupérer le dépôt
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -158,6 +228,7 @@ jobs:
           $present = Test-Path -LiteralPath 'rust\Cargo.toml'
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "present=$($present.ToString().ToLower())`n")
           Write-Host $(if ($present) { 'rust\Cargo.toml trouvé : construction et vérifications.' } else { 'Pas de rust\Cargo.toml : rien à construire.' })
+          Write-Host $(if ($env:COMPLET -eq 'true') { 'Mode complet.' } elseif ($env:CRATES) { "Mode ciblé : $env:CRATES" } else { 'Mode ciblé : aucune crate à retester.' })
 
       - name: "Rust, la version figée par rust/rust-toolchain.toml (avec clippy et rustfmt)"
         if: ${{ steps.rust.outputs.present == 'true' }}
@@ -167,12 +238,23 @@ jobs:
           rustc --version
           if ((rustc --version) -notmatch '^rustc 1\.99\.1 ') { Write-Host 'Mauvaise version de Rust.'; exit 1 }
 
-      - name: "Construction (bibliothèques figées par Cargo.lock)"
+      # Les bibliothèques déjà construites, gardées d'un envoi à l'autre. Une seule clé, enregistrée seulement par le mode
+      # complet : il construit tout (debug, tests, clippy, release, option « essai »), le mode ciblé n'en prend qu'une
+      # partie. Un cache est figé une fois enregistré (sa clé suit Cargo.lock et la version de Rust, qui mettent tous deux
+      # en mode complet) : enregistré par un envoi ciblé, il ne contiendrait que les crates de cet envoi-là.
+      - name: "Cache des bibliothèques Rust déjà construites (enregistré seulement en mode complet)"
         if: ${{ steps.rust.outputs.present == 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+          save-if: ${{ needs.cibles.outputs.complet == 'true' }}
+
+      - name: "Construction (bibliothèques figées par Cargo.lock)"
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: cargo build --locked --workspace
 
       - name: "Programmes livrés (construction release) : aucun runtime C à part (VCRUNTIME*.dll, MSVCP*.dll)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           cargo build --release --locked --workspace
           if ($LASTEXITCODE) { exit 1 }
@@ -185,19 +267,27 @@ jobs:
       # Les juges ont été exportés de la version PowerShell à l'heure de Paris (dates des parties, du lag) : la machine
       # de GitHub est mise à la même heure, sinon les heures affichées diffèrent d'une ou deux heures
       - name: "Heure de Paris pour les juges"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && (needs.cibles.outputs.complet == 'true' || needs.cibles.outputs.crates != '') }}
         run: tzutil /s "Romance Standard Time"
 
       - name: "Tests Rust (cargo test)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: cargo test --locked --workspace
+
+      - name: "Tests Rust ciblés (cargo test sur les crates changées et celles qui en dépendent)"
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet != 'true' && needs.cibles.outputs.crates != '' }}
+        run: |
+          $p = @($env:CRATES -split ' ' | Where-Object { $_ } | ForEach-Object { '-p', $_ })
+          Write-Host "cargo test --locked $($p -join ' ')"
+          cargo test --locked @p
+          exit $LASTEXITCODE
 
       # ------------------------------------------------------------------------------------------------------------
       # Nevermind en Rust livré (outils\contenu-rust.ps1) : construit comme pour une publication, vérifié, puis passé
-      # au job « Contrat » (contrat de la suite avec le vrai Mindset, mise à jour depuis 1.15.6)
+      # au job « Contrat » (contrat de la suite avec le vrai Mindset, mise à jour depuis 1.15.6). Mode complet seulement.
       # ------------------------------------------------------------------------------------------------------------
       - name: "Aucun plugin de Tauri interdit (shell, fs, updater, single-instance, global-shortcut)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           # (le shell powershell de GitHub arrête tout à la première erreur : cargo écrit ses messages sur stderr)
           $ErrorActionPreference = 'Continue'
@@ -235,7 +325,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: "Construction de publication et dossier de Nevermind en Rust (outils\\construire-rust.ps1)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           & ..\outils\construire-rust.ps1 -Sortie (Join-Path $env:RUNNER_TEMP 'nevermind-rust')
           if (-not $?) { exit 1 }
@@ -243,13 +333,13 @@ jobs:
       # (-Ci : entre deux publications, NevermindAide.exe peut encore avoir la version de Nevermind.ps1 ; release.yml et
       # outils\publier.ps1 -Rust, eux, exigent la même version partout)
       - name: "Nevermind.zip en Rust et ses contrôles (outils\\zip-rust.ps1 : fichiers exacts, version.json, fiches de version, aucune construction d'essai, aucun runtime C à part)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           & ..\outils\zip-rust.ps1 -Dossier (Join-Path $env:RUNNER_TEMP 'nevermind-rust\Nevermind') -Zip (Join-Path $env:RUNNER_TEMP 'nevermind-rust-zip\Nevermind.zip') -Ci
           exit $LASTEXITCODE
 
       - name: "Contre-épreuve : un zip avec un fichier en trop, ou un version.json faux, est refusé"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $d = Join-Path $env:RUNNER_TEMP 'contre-epreuve'
@@ -268,7 +358,7 @@ jobs:
           exit 0
 
       - name: "Déposer le dossier construit pour le job « Contrat »"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Nevermind-rust-construit
@@ -276,9 +366,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # La construction d'essai (option cargo « essai » de nevermind-appli), si elle existe : ses tests et clippy
+      # La construction d'essai (option cargo « essai » de nevermind-appli), si elle existe : ses tests et clippy (mode
+      # complet seulement)
       - name: "Tests et clippy de la construction d'essai (cargo test et clippy --features essai, si nevermind-appli a cette option)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: |
           $ErrorActionPreference = 'Continue'
           $c = [IO.File]::ReadAllText((Join-Path (Get-Location) 'nevermind-appli\Cargo.toml'))
@@ -290,8 +381,15 @@ jobs:
           exit 0
 
       - name: "Clippy strict (aucun avertissement permis)"
-        if: ${{ steps.rust.outputs.present == 'true' }}
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet == 'true' }}
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: "Clippy strict ciblé (les mêmes crates que les tests ciblés)"
+        if: ${{ steps.rust.outputs.present == 'true' && needs.cibles.outputs.complet != 'true' && needs.cibles.outputs.crates != '' }}
+        run: |
+          $p = @($env:CRATES -split ' ' | Where-Object { $_ } | ForEach-Object { '-p', $_ })
+          cargo clippy --locked @p --all-targets -- -D warnings
+          exit $LASTEXITCODE
 
       - name: "Mise en forme (cargo fmt)"
         if: ${{ steps.rust.outputs.present == 'true' }}
@@ -317,10 +415,12 @@ jobs:
 
   # Le contrat de la suite (docs\contrat-appli.md du dépôt Mindset) avec le VRAI code de Mindset, épinglé, sur Nevermind en
   # Rust construit par le job « rust » ; puis la mise à jour depuis la version PowerShell publiée (1.15.6), sans rien
-  # perdre. Sur GitHub seulement : ces tests lancent Nevermind (caché) et son désinstalleur.
+  # perdre. Sur GitHub seulement : ces tests lancent Nevermind (caché) et son désinstalleur. Mode complet seulement :
+  # outils\zip-rust-github.ps1 se sert de ce job pour savoir que les tests d'un commit ont tourné en entier.
   contrat:
     name: "Contrat"
-    needs: rust
+    needs: [cibles, rust]
+    if: ${{ needs.cibles.outputs.complet == 'true' }}
     runs-on: windows-latest
     defaults:
       run:
