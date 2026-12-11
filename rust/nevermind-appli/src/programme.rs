@@ -313,25 +313,26 @@ pub fn lancer() -> ! {
 
     let dossier_pack = choix.theme.pack.as_ref().map(|p| p.dossier.clone());
     let lecture_images = pack::LectureImages::nouvelle(images);
+    let lecture_pack = lecture_images.clone();
     let pour_pack = journal_page.clone();
     let pour_fenetre = journal_page.clone();
     let montree = !arguments.demarrage;
     let suite = donnees_suite(l.gere, &l.dossier_donnees);
     let donnees_appli = l.dossier_donnees.clone();
     let constructeur = crate::preparer(tauri::Builder::default(), page)
-        .register_uri_scheme_protocol("pack", move |_, demande| {
+        // (les images du thème et les jaquettes, jusqu'à 15 Mo chacune : lues sur un fil à part, jamais sur celui
+        // de la fenêtre)
+        .register_asynchronous_uri_scheme_protocol("pack", move |_, demande, repondeur| {
             let chemin = demande.uri().path();
-            let (reponse, refus) = pack::repondre_pack(dossier_pack.as_deref(), chemin);
-            if let Some(r) = refus {
-                pour_pack(&format!(
-                    "Thème : fichier refusé ({}) : {}",
-                    r.raison(),
-                    chemin.chars().take(120).collect::<String>()
-                ));
-            }
-            reponse
+            let pour_journal: String = chemin.chars().take(120).collect();
+            let journal = pour_pack.clone();
+            lecture_pack.demander_pack(dossier_pack.clone(), chemin, move |reponse, refus| {
+                if let Some(r) = refus {
+                    journal(&format!("Thème : fichier refusé ({}) : {pour_journal}", r.raison()));
+                }
+                repondeur.respond(reponse)
+            })
         })
-        // (les jaquettes, jusqu'à 15 Mo chacune : lues sur un fil à part, jamais sur celui de la fenêtre)
         .register_asynchronous_uri_scheme_protocol("fichier", move |_, demande, repondeur| {
             lecture_images.demander(demande.uri().path(), move |r| repondeur.respond(r))
         })

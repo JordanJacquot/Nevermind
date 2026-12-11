@@ -290,37 +290,59 @@ impl Images {
     }
 }
 
-/// Ce qui rend la réponse d'une image (le `UriSchemeResponder` de Tauri)
-type Rendre = Box<dyn FnOnce(Response<Vec<u8>>) + Send>;
+/// Une lecture à faire sur le fil des images (elle rend elle-même sa réponse)
+type Travail = Box<dyn FnOnce(&Images) + Send>;
 
-/// Le protocole `fichier` hors du fil de la fenêtre (petit de l'audit du 08/11) : Tauri appelle un protocole
-/// synchrone sur le fil de la fenêtre, et chaque jaquette (jusqu'à 15 Mo) y était lue en entier, ce qui faisait
-/// saccader la fenêtre sur un disque lent. Les images sont lues ici sur un fil à elles, une à la fois (un disque dur
-/// lit mieux dans l'ordre), et la réponse est rendue quand elle est prête.
+/// Les protocoles `fichier` et `pack` hors du fil de la fenêtre (petit de l'audit du 08/11, puis constat 8 de
+/// l'audit du 06/12 pour `pack`) : Tauri appelle un protocole synchrone sur le fil de la fenêtre, et chaque jaquette
+/// (jusqu'à 15 Mo) ou image du thème y était lue en entier, ce qui faisait saccader la fenêtre sur un disque lent.
+/// Les images sont lues ici sur un fil à elles, une à la fois (un disque dur lit mieux dans l'ordre), et la réponse
+/// est rendue quand elle est prête.
 #[derive(Clone)]
 pub struct LectureImages {
     images: Images,
-    envoi: std::sync::mpsc::Sender<(String, Rendre)>,
+    envoi: std::sync::mpsc::Sender<Travail>,
 }
 
 impl LectureImages {
     pub fn nouvelle(images: Images) -> LectureImages {
-        let (envoi, reception) = std::sync::mpsc::channel::<(String, Rendre)>();
+        let (envoi, reception) = std::sync::mpsc::channel::<Travail>();
         let pour_fil = images.clone();
-        // (si le fil ne démarre pas, `demander` lit sur place, comme avant)
+        // (si le fil ne démarre pas, `envoyer` lit sur place, comme avant)
         let _ = std::thread::Builder::new().name("nevermind-images".into()).spawn(move || {
-            for (chemin, rendre) in reception {
-                rendre(pour_fil.repondre(&chemin));
+            for travail in reception {
+                travail(&pour_fil);
             }
         });
         LectureImages { images, envoi }
     }
 
+    /// Le travail sur le fil des images ; sans ce fil, sur place.
+    fn envoyer(&self, travail: Travail) {
+        if let Err(std::sync::mpsc::SendError(t)) = self.envoi.send(travail) {
+            t(&self.images);
+        }
+    }
+
     /// L'image de l'adresse `chemin`, rendue par `rendre` depuis le fil des images (sans attendre ici)
     pub fn demander(&self, chemin: &str, rendre: impl FnOnce(Response<Vec<u8>>) + Send + 'static) {
-        if let Err(std::sync::mpsc::SendError((c, r))) = self.envoi.send((chemin.to_string(), Box::new(rendre))) {
-            r(self.images.repondre(&c));
-        }
+        let c = chemin.to_string();
+        self.envoyer(Box::new(move |i| rendre(i.repondre(&c))));
+    }
+
+    /// Le fichier du pack de thème à l'adresse `chemin` ([`repondre_pack`], refus compris), rendu par `rendre`
+    /// depuis le fil des images (sans attendre ici)
+    pub fn demander_pack(
+        &self,
+        dossier_pack: Option<PathBuf>,
+        chemin: &str,
+        rendre: impl FnOnce(Response<Vec<u8>>, Option<Refus>) + Send + 'static,
+    ) {
+        let c = chemin.to_string();
+        self.envoyer(Box::new(move |_| {
+            let (reponse, refus) = repondre_pack(dossier_pack.as_deref(), &c);
+            rendre(reponse, refus)
+        }));
     }
 }
 
@@ -454,5 +476,35 @@ mod tests {
         let (fil, statut, _) = reception.recv_timeout(attente).unwrap();
         assert_ne!(fil, ici);
         assert_eq!(statut, StatusCode::NOT_FOUND);
+    }
+
+    /// Constat 8 de l'audit du 06/12 : les images du pack de thème sont lues sur le fil des images, comme les
+    /// jaquettes, jamais sur celui qui les demande ; réponses et refus identiques à `repondre_pack`.
+    #[test]
+    fn le_pack_est_lu_hors_du_fil_qui_le_demande() {
+        let d = dossier("pack-fil", &["fond.png"]);
+        let l = LectureImages::nouvelle(Images::default());
+        let cas: [(Option<PathBuf>, &str); 4] = [
+            (Some(d.0.clone()), "/fond.png"),
+            (Some(d.0.clone()), "/absent.png"),
+            (Some(d.0.clone()), "/..%2Ffond.png"),
+            (None, "/fond.png"),
+        ];
+        let (envoi, reception) = std::sync::mpsc::channel();
+        for (dossier, chemin) in cas.iter().cloned() {
+            let e = envoi.clone();
+            l.demander_pack(dossier, chemin, move |r, refus| {
+                let _ = e.send((std::thread::current().id(), r.status(), r.body().clone(), refus.map(|x| x.raison())));
+            });
+        }
+        let ici = std::thread::current().id();
+        for (dossier, chemin) in &cas {
+            let (fil, statut, corps, refus) = reception.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            assert_ne!(fil, ici, "le pack est lu sur le fil qui le demande ({chemin})");
+            let (attendu, refus_attendu) = repondre_pack(dossier.as_deref(), chemin);
+            assert_eq!((statut, &corps), (attendu.status(), attendu.body()), "{chemin}");
+            assert_eq!(refus, refus_attendu.map(|x| x.raison()), "{chemin}");
+        }
+        assert!(reception.try_recv().is_err());
     }
 }
