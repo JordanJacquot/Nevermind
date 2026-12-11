@@ -659,6 +659,30 @@ fn une_pastille_par_travail() {
     assert_eq!(derniere(&p), Some(occupe("")), "plus rien ne tourne : la pastille s'en va");
 }
 
+/// Constat 12 de l'audit du 06/12 : la file des ordres pendant que la page est cachée n'en garde que les
+/// `FILE_MAX` derniers. Le « occupe » vide de fin d'un travail pouvait en sortir, et la pastille « en cours » restait
+/// affichée au retour. Le dernier « occupe » reçu est renvoyé après la file.
+#[test]
+fn la_pastille_s_en_va_apres_un_long_moment_cache() {
+    let mut h = hote(vec![], "pastille-cachee");
+    let p = Rc::new(RefCell::new(Page::default()));
+    let mut e = EcranEssai(Rc::clone(&p));
+    h.recevoir(MessagePage::Pret, Duration::ZERO, &mut e);
+    let derniere = |p: &Rc<RefCell<Page>>| p.borrow().ordres.iter().rev().find(|o| o["kit"] == "occupe").cloned();
+    h.pastille(None, &json!({ "texte": "Lecture de ton PC..." }), &mut e);
+    assert_eq!(derniere(&p), Some(json!({ "kit": "occupe", "texte": "Lecture de ton PC..." })));
+    h.regardee(false, Duration::from_secs(1), &mut e);
+    h.pastille(None, &json!({ "texte": "" }), &mut e);
+    for i in 0..FILE_MAX + 5 {
+        h.ordre(json!({ "kit": "mesures", "n": i }), &mut e);
+    }
+    p.borrow_mut().ordres.clear();
+    h.regardee(true, Duration::from_secs(60), &mut e);
+    let o = p.borrow().ordres.clone();
+    assert!(o.iter().any(|x| x["n"] == FILE_MAX + 4), "les ordres qui ont attendu sont rejoués");
+    assert_eq!(derniere(&p), Some(json!({ "kit": "occupe", "texte": "" })), "la pastille reste affichée au retour");
+}
+
 #[test]
 fn fiche_de_resultat_et_historique() {
     let b = Factice { prend: vec!["x".into(), "fiche:annuler".into()], ..Factice::default() };

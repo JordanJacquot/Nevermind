@@ -226,6 +226,9 @@ struct Kit {
     /// Le bloc qui donne la page « pc » (ses mesures en direct)
     bloc_pc: Option<usize>,
     file: VecDeque<Value>,
+    /// Le dernier ordre « occupe » mis en file : renvoyé après la file au retour, car la file n'en garde que les 20
+    /// derniers et le « occupe » vide de fin d'un travail pouvait en sortir (pastille restée à l'écran)
+    occupe_en_file: Option<Value>,
     partie: bool,
 }
 
@@ -720,6 +723,9 @@ impl Hote {
             return;
         }
         if !self.k.regardee {
+            if o["kit"] == "occupe" {
+                self.k.occupe_en_file = Some(o.clone());
+            }
             self.k.file.push_back(o);
             while self.k.file.len() > FILE_MAX {
                 self.k.file.pop_front();
@@ -1064,6 +1070,10 @@ impl Hote {
             }
             let file: Vec<Value> = self.k.file.drain(..).collect();
             for o in file {
+                self.ordre(o, ecran);
+            }
+            // (le dernier « occupe » reçu à la fin, même s'il est sorti de la file : la pastille est la bonne)
+            if let Some(o) = self.k.occupe_en_file.take() {
                 self.ordre(o, ecran);
             }
         }
