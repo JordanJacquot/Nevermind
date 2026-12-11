@@ -73,6 +73,8 @@ struct Cible {
     proc_nom: String,
     pids: Vec<u32>,
     par_nom: bool,
+    /// Aucune image du programme mesuré, mais celles d'un autre du même nom : la mesure le suit (une fois)
+    repli: bool,
     nom: String,
     cle: String,
     debut: f64,
@@ -821,6 +823,7 @@ impl BlocPerf {
             proc_nom: exe.to_string(),
             pids,
             par_nom,
+            repli: false,
             nom: nom.into(),
             cle: exe.to_lowercase(),
             debut: t,
@@ -1015,10 +1018,29 @@ impl BlocPerf {
             let Some(c) = self.cible.as_mut() else { return };
             c.images.en_pause = !devant;
             // (choix de Jordan du 11/12 : les images comptées sont celles du programme au premier plan)
-            if devant && c.par_nom {
+            if devant && c.par_nom && !c.repli {
                 c.images.pid = Some(fg);
             }
             c.ticks += 1;
+            // (audit du 06/12, constat 6 : en veille par nom, un jeu qui se relance, ou dont les images viennent d'un
+            //  autre programme du même nom, voyait toutes ses images jetées, puis « bloquée par l'anti-triche » à tort.
+            //  Après 10 s sans une image du programme suivi alors que celles d'un autre arrivent, la mesure le suit)
+            if !c.repli
+                && c.ticks >= 20
+                && c.images.nombre() == 0
+                && let Some(a) = c.images.autre_pid
+                && !c.pids.contains(&a)
+            {
+                c.repli = true;
+                c.pid = a;
+                c.pids.push(a);
+                c.images.pid = Some(a);
+                c.sans_image = 0;
+                ctx.journal(&format!(
+                    "Mesure des FPS : aucune image du programme suivi de {}, celles du programme {a} sont comptées",
+                    c.nom
+                ));
+            }
             let sans_image = c.images.nombre() == 0;
             // (l'Aide qui ne répond pas n'est pas l'anti-triche qui bloque : ce temps-là ne compte pas ; lot G)
             if devant && sans_image && !c.a_reprendre {

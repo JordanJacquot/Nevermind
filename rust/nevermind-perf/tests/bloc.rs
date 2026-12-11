@@ -612,3 +612,41 @@ fn un_jeu_ouvert_plusieurs_fois_suit_la_fenetre_devant() {
     let moyenne = partie["Avg"].as_f64().unwrap();
     assert!((moyenne - 20.0).abs() < 0.5, "moyenne {moyenne} : les images d'un autre compte ont compté");
 }
+
+/// Audit du 06/12, constat 6 : en veille par nom, les images d'un autre programme du même nom (jeu relancé par son
+/// lanceur) étaient toutes jetées, puis la mesure se disait « bloquée par l'anti-triche ». Après 10 s sans une image du
+/// programme suivi, alors que celles d'un autre arrivent, la mesure le suit.
+#[test]
+fn les_images_d_un_autre_programme_du_jeu_sont_suivies() {
+    use nevermind_perf::systeme::Partage;
+    use std::sync::{Arc, Mutex};
+    let ctx = contexte("repli-pid").partage();
+    ctx.fausse_aide(Arc::new(move |a: &str, _p: &Value| {
+        Ok(match a {
+            "fps.demarrer" => json!("rattachee"),
+            // Seul le programme 99 affiche, à 50 FPS
+            "fps.lire" => json!(format!("Application,ProcessID,MsBetweenPresents\n{}", "jeu.exe,99,20.0\n".repeat(10))),
+            _ => json!("ok"),
+        })
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let _ = ctx.ecrire_reglage("FpsVeille", json!(["jeu.exe"]), false);
+    let exe = r"C:\Jeux\Jeu\Jeu.exe";
+    let partage = Arc::new(Mutex::new(Partage {
+        progs: vec![Programme { pid: 4242, nom: "Jeu".into(), ..Default::default() }],
+        premier_plan: 4242,
+    }));
+    let mut s = pc();
+    s.partage = Some(Arc::clone(&partage));
+    s.chemins.insert(4242, exe.into());
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "Jeu", "exes": [exe], "source": "Steam" }]), &mut e);
+    // (le programme 99 vit aussi, sous un autre nom de fenêtre : il n'est pas reconnu comme le jeu)
+    partage.lock().unwrap().progs.push(Programme { pid: 99, nom: "JeuRendu".into(), ..Default::default() });
+    faire(&mut b, &ctx, true, 50.0, &mut e);
+    let j = std::fs::read_to_string(ctx.donnees.join("journal.txt")).unwrap_or_default();
+    assert!(j.contains("celles du programme 99 sont comptées"), "{j}");
+    assert!(!j.contains("bloquée par l'anti-triche"), "{j}");
+}

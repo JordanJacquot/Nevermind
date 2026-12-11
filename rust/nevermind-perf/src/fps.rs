@@ -60,6 +60,8 @@ pub struct Images {
     /// Le programme mesuré : les images des autres (une veille par nom de programme voit toutes les fenêtres d'un jeu
     /// ouvert plusieurs fois) ne comptent pas. Aucun : toutes comptent.
     pub pid: Option<u32>,
+    /// Le dernier autre programme dont des images sont arrivées (jetées par le filtre sur `pid`)
+    pub autre_pid: Option<u32>,
     busy_ft: f64,
     cpu_busy: f64,
     gpu_busy: f64,
@@ -99,6 +101,7 @@ impl Default for Images {
             i_gpu: None,
             i_pid: None,
             pid: None,
+            autre_pid: None,
             busy_ft: 0.0,
             cpu_busy: 0.0,
             gpu_busy: 0.0,
@@ -171,6 +174,7 @@ impl Images {
             && let Some(Ok(p)) = cols.get(i).map(|x| x.trim().parse::<u32>())
             && p != voulu
         {
+            self.autre_pid = Some(p);
             return;
         }
         if let Some(m) = self.i_mode
