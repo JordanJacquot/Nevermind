@@ -128,13 +128,26 @@ pub fn presentmon(racine: &str) -> Result<String, String> {
     if std::fs::metadata(&pm).is_err() {
         return Err("PresentMon est absent du dossier de Nevermind.".into());
     }
-    // (ouvert en lecture seule pendant le contrôle : personne ne peut le remplacer à ce moment-là)
-    let _ouvert = std::fs::OpenOptions::new().read(true).share_mode(1).open(&pm); // FILE_SHARE_READ
-    let (etat, sujet) = signature(&pm);
+    verifie_et_tenu(&pm)?;
+    Ok(pm)
+}
+
+/// Ouvre `pm` en lecture seule, partagé seulement en lecture (FILE_SHARE_READ : personne ne peut l'écrire, le
+/// renommer ni l'effacer tant que la poignée vit), puis vérifie sa signature. Rend la poignée : gardée jusqu'après le
+/// lancement, le programme lancé est bien celui qui a été vérifié (audit du 06/12 : avant, la poignée était relâchée
+/// avant le lancement, et un échec de l'ouverture ignoré). Windows lance quand même le programme : il l'ouvre aussi en
+/// lecture seulement.
+fn verifie_et_tenu(pm: &str) -> Result<std::fs::File, String> {
+    let ouvert = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(pm)
+        .map_err(|e| format!("PresentMon n'a pas pu être vérifié ({e}) : l'Aide ne le lance pas."))?;
+    let (etat, sujet) = signature(pm);
     if etat != "Valid" || !signe_par_intel(&sujet) {
         return Err(format!("PresentMon n'est pas signé par Intel ({etat}) : l'Aide ne le lance pas."));
     }
-    Ok(pm)
+    Ok(ouvert)
 }
 
 /// Un environnement neuf pour PresentMon (rien de l'utilisateur), comme pour les autres programmes lancés par l'Aide
@@ -222,6 +235,8 @@ pub fn lancer_presentmon(
     env: &[(String, String)],
     rappel: RappelPm,
 ) -> Result<Box<dyn Lance>, String> {
+    // (vérifié de nouveau et tenu jusqu'après le lancement)
+    let _tenu = verifie_et_tenu(exe)?;
     lancer_presentmon_dans(exe, arguments, env, rappel, job_aide())
 }
 
@@ -268,18 +283,37 @@ fn lancer_presentmon_dans(
     Ok(Box::new(PresentMonLance(enfant)))
 }
 
-/// Ferme la session de mesure `session` que PresentMon arrêté de force laisse ouverte (3 s au plus)
+/// Ferme la session de mesure `session` que PresentMon arrêté de force laisse ouverte (3 s au plus). Comme le
+/// lancement normal (audit du 06/12) : PresentMon vérifié et tenu jusqu'après son lancement, mis dans le job de
+/// l'Aide, et fermé s'il dépasse les 3 s.
 pub fn fermer_session_presentmon(exe: &str, session: &str, env: &[(String, String)]) {
     if exe.is_empty() {
         return;
     }
-    let mut c = commande(exe, &format!("--terminate_existing_session --session_name {session}"), env);
+    let Ok(tenu) = verifie_et_tenu(exe) else { return };
+    let c = commande(exe, &format!("--terminate_existing_session --session_name {session}"), env);
+    lancer_borne(c, job_aide(), Duration::from_secs(3), Some(tenu));
+}
+
+/// Lance `c` (sans entrée ni sorties), dans ce job, et attend sa fin au plus `limite` : au-delà, il est fermé. `tenu` :
+/// la poignée du programme vérifié, relâchée seulement une fois le processus créé. Vrai s'il a fini de lui-même.
+fn lancer_borne(mut c: Command, job: Option<HANDLE>, limite: Duration, tenu: Option<std::fs::File>) -> bool {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut e) = c.spawn() else { return };
-    let limite = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < limite && matches!(e.try_wait(), Ok(None)) {
+    let lance = c.spawn();
+    drop(tenu);
+    let Ok(mut e) = lance else { return false };
+    if let Some(j) = job {
+        let _ = mettre_dans_job(j, &e);
+    }
+    let fin = Instant::now() + limite;
+    while Instant::now() < fin && matches!(e.try_wait(), Ok(None)) {
         std::thread::sleep(Duration::from_millis(50));
     }
+    if matches!(e.try_wait(), Ok(None)) {
+        let _ = e.kill();
+        return false;
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -690,6 +724,85 @@ mod essais {
     }
 
     #[test]
+    fn un_programme_non_signe_par_intel_n_est_pas_lance() {
+        // (audit du 06/12) Le lancement vérifie lui-même le programme : avant, il lançait ce qu'on lui donnait
+        let w = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let lance = Arc::new(AtomicBool::new(false));
+        let l2 = Arc::clone(&lance);
+        let rappel: RappelPm = Arc::new(move |_| l2.store(true, Ordering::SeqCst));
+        let r = lancer_presentmon(
+            &format!("{w}\\System32\\cmd.exe"),
+            "/d /c echo un",
+            &[("SystemRoot".into(), w.clone())],
+            rappel,
+        );
+        assert!(r.err().is_some_and(|e| e.contains("pas signé par Intel")));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!lance.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn poignee_de_verification_refusee_ou_tenue() {
+        // (audit du 06/12) Un fichier qu'un autre programme tient ouvert sans partage : refusé (avant, l'échec de
+        // l'ouverture était ignoré)
+        let d = dossier_essai("poignee");
+        let pm = d.join("fichiers").join("outils-tiers").join("PresentMon.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &pm).unwrap();
+        let chemin = pm.to_string_lossy().into_owned();
+        {
+            let _exclusif = std::fs::OpenOptions::new().read(true).share_mode(0).open(&pm).unwrap();
+            let e = verifie_et_tenu(&chemin).unwrap_err();
+            assert!(e.starts_with("PresentMon n'a pas pu être vérifié ("), "{e}");
+        }
+        // Le vrai, celui du dépôt : tant que la poignée vit, personne ne peut l'écrire ni le renommer
+        let depot = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("Nevermind");
+        let vrai = depot.join("fichiers").join("outils-tiers").join("PresentMon.exe");
+        if vrai.exists() {
+            std::fs::copy(&vrai, &pm).unwrap();
+            let tenu = verifie_et_tenu(&chemin).unwrap();
+            assert!(std::fs::OpenOptions::new().write(true).open(&pm).is_err());
+            assert!(std::fs::rename(&pm, d.join("autre.exe")).is_err());
+            drop(tenu);
+            assert!(std::fs::OpenOptions::new().write(true).open(&pm).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn un_programme_tenu_pour_sa_verification_se_lance_quand_meme() {
+        // La poignée de vérification (lecture seule, partagée en lecture) est gardée pendant le lancement : Windows
+        // doit pouvoir lancer le programme malgré elle, sinon plus aucune mesure des FPS ne partirait
+        let w = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let d = dossier_essai("tenu-lance");
+        let copie = d.join("cmd-essai.exe");
+        std::fs::copy(format!(r"{w}\System32\cmd.exe"), &copie).unwrap();
+        let tenu = std::fs::OpenOptions::new().read(true).share_mode(1).open(&copie).unwrap();
+        let env = [("SystemRoot".to_string(), w.clone())];
+        let c = commande(&copie.to_string_lossy(), "/d /c exit 0", &env);
+        assert!(lancer_borne(c, None, Duration::from_secs(10), Some(tenu)), "programme tenu non lancé");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn commande_bornee_fermee_si_trop_longue() {
+        // (audit du 06/12) La commande de fin de session : fermée si elle dépasse sa limite (avant, elle continuait).
+        // Le vrai Windows, sans droits, sur un PING.EXE caché lancé par l'essai.
+        let w = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let env = [("SystemRoot".to_string(), w.clone())];
+        let job = nouveau_job().expect("job refusé");
+        let debut = Instant::now();
+        let long = commande(&format!(r"{w}\System32\PING.EXE"), "-n 60 127.0.0.1", &env);
+        assert!(!lancer_borne(long, Some(job), Duration::from_millis(500), None));
+        assert!(debut.elapsed() < Duration::from_secs(5));
+        let court = commande(&format!(r"{w}\System32\cmd.exe"), "/d /c exit 0", &env);
+        assert!(lancer_borne(court, Some(job), Duration::from_secs(10), None));
+        // SAFETY : la seule poignée du job, créée par l'essai (ferme aussi ce qui resterait dedans)
+        unsafe {
+            let _ = CloseHandle(job);
+        }
+    }
+
+    #[test]
     fn nom_du_signataire() {
         assert!(signe_par_intel("CN=Intel Corporation, O=Intel Corporation, L=Santa Clara, S=California, C=US"));
         assert!(signe_par_intel("C=US, CN=Intel Corporation"));
@@ -704,11 +817,12 @@ mod essais {
         let rappel: RappelPm = Arc::new(move |s| {
             let _ = envoi.send(s);
         });
-        let _l = lancer_presentmon(
+        let _l = lancer_presentmon_dans(
             &format!("{w}\\System32\\cmd.exe"),
             "/d /c echo un& echo.& echo deux& echo erreur 1>&2",
             &[("SystemRoot".into(), w.clone())],
             rappel,
+            job_aide(),
         )
         .unwrap();
         let mut sorties = Vec::new();
