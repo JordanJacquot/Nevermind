@@ -86,7 +86,9 @@ $psExe = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v
 $essai = Join-Path ([IO.Path]::GetTempPath()) "nevermind-mesures-reelles-$PID"
 $echecs = 0
 foreach ($sorte in 'PowerShell', 'Rust') {
-    $copie = Join-Path $essai $sorte
+    # (11/12 : l'Aide en Rust ne lance PresentMon que si son dossier et celui qui le contient sont protégés, comme une
+    # vraie installation ; sa copie va donc dans Program Files, protégé d'office, comme au cas 14 de essai-aide-reelle)
+    $copie = if ($sorte -eq 'Rust') { Join-Path $env:ProgramFiles "nevermind-mesures-reelles-$PID" } else { Join-Path $essai $sorte }
     [void][IO.Directory]::CreateDirectory($copie)
     Copy-Item -LiteralPath (Join-Path $racine 'Nevermind\fichiers') -Destination $copie -Recurse
     Copy-Item -LiteralPath $psExe -Destination (Join-Path $copie 'Mindset.exe')
@@ -95,13 +97,6 @@ foreach ($sorte in 'PowerShell', 'Rust') {
     $canal = "Nevermind-Aide-$moi-$(-join ($h[0..5] | ForEach-Object { $_.ToString('x2') }))"
     $aide = if ($sorte -eq 'Rust') {
         Copy-Item -LiteralPath $Exe -Destination (Join-Path $copie 'NevermindAide.exe')
-        # (11/12 : l'Aide en Rust ne lance PresentMon que si son dossier et celui qui le contient sont protégés, comme
-        # une vraie installation : seuls le système et les administrateurs écrivent, les utilisateurs lisent)
-        foreach ($p in $essai, $copie) {
-            $null = & icacls.exe $p /setowner '*S-1-5-32-544' /T /C /Q
-            $null = & icacls.exe $p /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q
-            if ($LASTEXITCODE) { throw "icacls a échoué sur $p" }
-        }
         Start-Process -FilePath (Join-Path $copie 'NevermindAide.exe') -ArgumentList '-Sid', $moi -PassThru
     } else {
         Start-Process -FilePath $psExe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$copie\fichiers\NevermindAide.ps1`"", '-Sid', $moi -WindowStyle Hidden -PassThru
@@ -126,7 +121,7 @@ foreach ($sorte in 'PowerShell', 'Rust') {
     }
 }
 Start-Sleep -Milliseconds 500
-Remove-Item -LiteralPath $essai -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $essai, (Join-Path $env:ProgramFiles "nevermind-mesures-reelles-$PID") -Recurse -Force -ErrorAction SilentlyContinue
 if ($echecs) { Write-Host "$echecs contrôle(s) en échec." -ForegroundColor Red; exit 1 }
 Write-Host 'Les deux Aides font les vraies mesures.' -ForegroundColor Green
 exit 0
