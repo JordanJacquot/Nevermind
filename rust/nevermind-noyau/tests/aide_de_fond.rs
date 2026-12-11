@@ -259,3 +259,26 @@ fn un_depart_n_attend_pas_un_arret_en_cours_d_envoi() {
     assert!(i_arret < i_depart, "le départ est arrivé avant l'arrêt : {l:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Un autre programme a pris le nom du canal avant l'Aide : elle le note dans sa seule mémoire et s'arrête aussitôt.
+/// Sa tâche lancée sans réponse : une phrase simple au journal de Nevermind, une seule fois (pas à chaque essai).
+#[test]
+fn tache_lancee_sans_reponse_une_phrase_au_journal_une_fois() {
+    let (ctx, d) = contexte("tache-muette");
+    let moi = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    ctx.regler_aide_essai(Some(moi), Some((Duration::from_millis(300), Duration::from_millis(100))));
+    let lancements = Arc::new(AtomicUsize::new(0));
+    let l = lancements.clone();
+    // (la tâche « démarre », mais rien n'écoute le canal)
+    ctx.tache_aide_essai(Arc::new(move || {
+        l.fetch_add(1, Ordering::SeqCst);
+        true
+    }))
+    .unwrap();
+    assert!(ctx.aide("flux.lire", &json!({}), 500).is_err());
+    assert!(ctx.aide("flux.lire", &json!({}), 500).is_err());
+    assert_eq!(lancements.load(Ordering::SeqCst), 2, "la tâche n'a pas été lancée à chaque essai");
+    let journal = std::fs::read_to_string(ctx.fichier_journal()).unwrap_or_default();
+    assert_eq!(journal.matches(aide::TACHE_MUETTE).count(), 1, "{journal}");
+    let _ = std::fs::remove_dir_all(&d);
+}

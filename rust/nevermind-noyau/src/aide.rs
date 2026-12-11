@@ -48,6 +48,10 @@ pub const PAUSE_FOND: Duration = Duration::from_secs(60);
 pub const ERREUR_PAUSE: &str = "l'Aide ne répondait pas, nouvel essai dans un moment";
 /// Le début de l'erreur d'une demande restée sans réponse (l'Aide n'a pas été jointe, ou n'a rien répondu)
 pub const SANS_REPONSE: &str = "Nevermind a besoin de son Aide pour ça, mais elle ne répond pas";
+/// La ligne du journal (une seule fois) quand l'Aide ne répond pas alors que sa tâche a été lancée : un autre
+/// programme a peut-être pris le nom de son canal avant elle
+pub const TACHE_MUETTE: &str =
+    "Aide : sa tâche a été lancée mais elle ne répond pas (un autre programme occupe peut-être son canal).";
 
 /// Une demande a-t-elle échoué SANS réponse de l'Aide (pause, sonde muette, rien reçu), et pas par un refus de
 /// l'Aide ? Une telle demande est à refaire quand l'Aide répondra de nouveau (lot I).
@@ -176,6 +180,8 @@ pub struct EtatAide {
     reveil_redemande: AtomicBool,
     /// Une sonde rapide est en cours
     sonde: AtomicBool,
+    /// La ligne [`TACHE_MUETTE`] est déjà au journal (une fois par lancement de Nevermind)
+    tache_muette_notee: AtomicBool,
     /// Les arrêts gardés, un par genre de mesure ([`Mesure`]) : à envoyer dès que l'Aide répond, ou jetés par un
     /// nouveau départ du même genre
     arrets: Mutex<[bool; 2]>,
@@ -722,6 +728,11 @@ impl Contexte {
                         attendre(attente_tache);
                         if !joignable(1) {
                             t.erreur = "la tâche de l'Aide ne répond pas".into();
+                            // (l'Aide qui trouve son canal pris le note dans sa seule mémoire et s'arrête aussitôt :
+                            //  une phrase simple ici, une seule fois)
+                            if !self.aide.tache_muette_notee.swap(true, Ordering::SeqCst) {
+                                self.journal(TACHE_MUETTE);
+                            }
                         }
                     } else {
                         t.erreur = "la tâche de l'Aide n'a pas démarré".into();
