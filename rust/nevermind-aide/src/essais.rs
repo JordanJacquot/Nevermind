@@ -75,6 +75,8 @@ pub(crate) struct FauxSysteme {
     compte_par_defaut: Option<String>,
     /// La lecture des règles du pare-feu prend ce temps (le vrai PC les parcourt une par une, par COM)
     regles_lentes: Option<std::time::Duration>,
+    /// Le dossier de l'Aide peut être modifié par les Utilisateurs
+    dossier_ouvert: bool,
 }
 
 /// Ce que le faux PC répond pour les mesures continues
@@ -241,6 +243,7 @@ impl FauxSysteme {
             verrou_occupe: false,
             compte_par_defaut: None,
             regles_lentes: None,
+            dossier_ouvert: false,
         }
     }
 
@@ -263,6 +266,12 @@ impl FauxSysteme {
     /// Une autre Aide tient déjà le verrou
     pub(crate) fn avec_verrou_occupe(mut self) -> Self {
         self.verrou_occupe = true;
+        self
+    }
+
+    /// Le dossier de l'Aide peut être modifié par les Utilisateurs
+    pub(crate) fn avec_dossier_ouvert(mut self) -> Self {
+        self.dossier_ouvert = true;
         self
     }
 
@@ -649,6 +658,14 @@ impl Hote for FauxSysteme {
     fn preparer_aide_temp(&self, _dossier: &str, _admin: bool) -> Result<(), String> {
         Ok(())
     }
+    fn droits_dossier(&self, dossier: &str) -> Result<DroitsDossier, String> {
+        let droit = |sid: &str, masque: u32| DroitLu { sid: sid.into(), masque, herite_seulement: false };
+        let mut l = vec![droit("S-1-5-18", 0x1f01ff), droit("S-1-5-32-544", 0x1f01ff)];
+        // (les Utilisateurs : en lecture, ou en modification dans le dossier de l'Aide « ouvert »)
+        let ouvert = self.dossier_ouvert && dossier == RACINE;
+        l.push(droit("S-1-5-32-545", if ouvert { 0x1301bf } else { 0x1200a9 }));
+        Ok(DroitsDossier { proprietaire: "S-1-5-32-544".into(), autorisations: Some(l) })
+    }
     fn canal(
         &self,
         nom: &str,
@@ -670,6 +687,7 @@ pub(crate) fn etat_aide() -> EtatAide {
         compte: "S-1-5-18".into(),
         pid: 4242,
         temp: format!("{RACINE}\\aide-temp\\"),
+        dossier_ouvert: false,
         mesures: Default::default(),
     }
 }
@@ -1042,6 +1060,30 @@ fn le_nom_du_verrou_pris_par_un_programme_sans_droits_est_note() {
     let r = rep.lock().unwrap().join("");
     assert!(r.contains("déjà pris par un autre programme"), "rien n'est noté au journal : {r}");
     assert!(r.contains("démarrée"), "l'Aide ne démarre pas : {r}");
+}
+
+/// Audit du 06/12 : l'Aide en SYSTEM vérifie elle-même que son dossier est réservé au système et aux administrateurs.
+/// Sinon, elle le note au journal et ne lance pas PresentMon (pris dans ce dossier), mais le reste marche toujours.
+#[test]
+fn le_dossier_de_l_aide_modifiable_est_note_et_presentmon_refuse() {
+    let demandes = [&b"{\"a\":\"aide.journal\"}\n"[..], b"{\"a\":\"fps.veiller\",\"p\":{\"Noms\":[\"bf6.exe\"]}}\n"];
+    let lancer = |f: FauxSysteme| {
+        let f = Arc::new(f);
+        let rep = Arc::clone(&f.reponses);
+        for d in demandes {
+            f.connexions.lock().unwrap().push_back(connexion(NEVERMIND as u32, &[Some(d)], &rep));
+        }
+        serveur::lancer(Arc::clone(&f), Some(ELODIE));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rep.lock().unwrap().join("")
+    };
+    let r = lancer(FauxSysteme::new().avec_dossier_ouvert());
+    assert!(r.contains("Alerte : le dossier de l'Aide peut être modifié") && r.contains("S-1-5-32-545"), "{r}");
+    assert!(r.contains("l'Aide ne lance pas PresentMon"), "{r}");
+    assert!(r.contains("démarrée"), "l'Aide ne démarre pas : {r}");
+    // Protégé (comme l'installation le fait) : rien à noter, PresentMon lancé
+    let r = lancer(FauxSysteme::new());
+    assert!(!r.contains("Alerte") && !r.contains("l'Aide ne lance pas PresentMon"), "{r}");
 }
 
 /// Lot E (gardé par le lot K) : une seconde Aide s'arrête au verrou, sans ouvrir de canal ni rien fermer

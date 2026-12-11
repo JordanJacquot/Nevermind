@@ -26,8 +26,8 @@ mod verrou;
 use verrou::verrou_aide;
 
 use crate::systeme::{
-    Entree, ErreurCanal, ErreurEffacement, Hote, Identite, Lance, LigneTcp, ProcessusTenu, ProcessusVu, RappelPm,
-    RappelTrace, RefusTrace, Systeme, TacheVue, Trace, ValeurLue,
+    DroitLu, DroitsDossier, Entree, ErreurCanal, ErreurEffacement, Hote, Identite, Lance, LigneTcp, ProcessusTenu,
+    ProcessusVu, RappelPm, RappelTrace, RefusTrace, Systeme, TacheVue, Trace, ValeurLue,
 };
 use aide_regles::carte::FicheCarte;
 use aide_regles::demandes::{Carte, ContexteProgrammes, Demarrage, Pc, ip_normale};
@@ -663,7 +663,76 @@ impl Hote for Windows {
         Ok(())
     }
 
+    fn droits_dossier(&self, dossier: &str) -> Result<DroitsDossier, String> {
+        use windows::Win32::Security::Authorization::GetNamedSecurityInfoW;
+        use windows::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, GetAce, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSID,
+        };
+        let mut proprietaire = PSID::default();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY : descripteur alloué par Windows, libéré par MemoireLocale ; le propriétaire et la liste pointent
+        // dedans, lus avant sa libération ; chaque entrée est lue dans la liste de Windows, selon son type
+        unsafe {
+            let r = GetNamedSecurityInfoW(
+                &HSTRING::from(dossier),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                Some(&mut proprietaire),
+                None,
+                Some(&mut dacl),
+                None,
+                &mut sd,
+            );
+            let _m = MemoireLocale(sd.0);
+            if r.0 != 0 {
+                return Err(format!("erreur {}", r.0));
+            }
+            let proprietaire = processus::sid_texte(proprietaire).ok_or("propriétaire illisible")?;
+            if dacl.is_null() {
+                return Ok(DroitsDossier { proprietaire, autorisations: None });
+            }
+            let mut l = Vec::new();
+            for i in 0..u32::from((*dacl).AceCount) {
+                let mut ace = std::ptr::null_mut();
+                GetAce(dacl, i, &mut ace).map_err(|e| e.message())?;
+                let tete = &*(ace as *const ACE_HEADER);
+                if tete.AceType != 0 {
+                    continue; // (seulement « Autoriser » : un refus ne donne aucun droit)
+                }
+                let a = &*(ace as *const ACCESS_ALLOWED_ACE);
+                let sid = PSID(std::ptr::addr_of!(a.SidStart) as *mut _);
+                l.push(DroitLu {
+                    sid: processus::sid_texte(sid).ok_or("compte illisible")?,
+                    masque: a.Mask,
+                    herite_seulement: u32::from(tete.AceFlags) & INHERIT_ONLY_ACE.0 != 0,
+                });
+            }
+            Ok(DroitsDossier { proprietaire, autorisations: Some(l) })
+        }
+    }
+
     fn canal(&self, nom: &str, sddl: &str, premier: bool, proprietaire: Option<&str>) -> Result<Self::E, ErreurCanal> {
         canal::creer(nom, sddl, premier, proprietaire)
+    }
+}
+
+// Lecture des droits d'un dossier, sur le vrai Windows, sans droits et sans rien changer
+#[cfg(test)]
+mod essais {
+    use super::*;
+
+    #[test]
+    fn droits_d_un_dossier_lus() {
+        let w = Windows::new();
+        // Le dossier de Windows : à TrustedInstaller, au système et aux administrateurs seulement
+        let d = w.droits_dossier(&w.dossiers.windows).unwrap();
+        assert!(crate::serveur::comptes_qui_ecrivent(&d).is_empty(), "{d:?}");
+        // Un dossier d'essai créé par l'essai : son propriétaire est le compte de l'essai
+        let t = std::env::temp_dir().join(format!("nevermind-aide-essai-{}-droits", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let d = w.droits_dossier(&t.to_string_lossy()).unwrap();
+        let _ = std::fs::remove_dir_all(&t);
+        assert!(!crate::serveur::comptes_qui_ecrivent(&d).is_empty(), "{d:?}");
     }
 }

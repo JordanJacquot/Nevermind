@@ -56,6 +56,71 @@ pub fn droits_canal(sid_servi: &str, admin: bool, en_systeme: bool) -> String {
     format!("{proprietaire}D:P(D;;0x1f019f;;;NU)(A;;{utilisateur};;;{sid_servi})(A;;0x1f019f;;;{createur})")
 }
 
+/// Les comptes qui peuvent changer le dossier de l'Aide sans en avoir le droit
+const COMPTES_PERMIS: [&str; 4] = [
+    sid::SYSTEME,
+    "S-1-5-32-544",                                                   // Administrateurs
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", // TrustedInstaller
+    "S-1-3-0", // CREATOR OWNER : ne vaut que pour ce qui sera créé (son propriétaire, déjà vérifié)
+];
+/// Les droits qui permettent de changer un dossier : y écrire ou ajouter (2, 4), effacer ce qu'il contient (0x40),
+/// l'effacer (DELETE), changer ses droits ou son propriétaire (WRITE_DAC, WRITE_OWNER), et les droits génériques
+/// « tout » et « écriture »
+const MASQUE_ECRITURE: u32 = 0xD0046 | 0x1000_0000 | 0x4000_0000;
+
+/// Les comptes autres que le système, les administrateurs et TrustedInstaller qui peuvent changer ce dossier (son
+/// propriétaire compris) ; « Tout le monde » (S-1-1-0) s'il n'a aucune liste de droits. Vide : il est protégé.
+pub fn comptes_qui_ecrivent(d: &crate::systeme::DroitsDossier) -> Vec<String> {
+    let permis = |s: &str| COMPTES_PERMIS.iter().any(|p| aide_regles::texte::egal(p, s));
+    let mut comptes = Vec::new();
+    if !permis(&d.proprietaire) {
+        comptes.push(d.proprietaire.clone());
+    }
+    match &d.autorisations {
+        None => comptes.push("S-1-1-0".into()),
+        Some(l) => {
+            for a in l {
+                if !a.herite_seulement
+                    && a.masque & MASQUE_ECRITURE != 0
+                    && !permis(&a.sid)
+                    && !comptes.contains(&a.sid)
+                {
+                    comptes.push(a.sid.clone());
+                }
+            }
+        }
+    }
+    comptes
+}
+
+/// (audit du 06/12) Le dossier de l'Aide et celui qui le contient : peuvent-ils être changés par un autre compte que le
+/// système, les administrateurs et TrustedInstaller ? `Some` : l'alerte à noter au journal. L'Aide continue (une
+/// erreur de cette lecture sur des droits inhabituels ne doit pas couper toutes les optimisations), mais ne lance plus
+/// de programme de ce dossier (PresentMon).
+pub fn alerte_dossier<H: Hote>(h: &H, racine: &str) -> Option<String> {
+    let parent =
+        racine.trim_end_matches('\\').rsplit_once('\\').map(|x| x.0).filter(|p| !p.is_empty() && !p.ends_with(':'));
+    let mut alertes = Vec::new();
+    for d in std::iter::once(racine).chain(parent) {
+        match h.droits_dossier(d) {
+            Ok(droits) => {
+                let c = comptes_qui_ecrivent(&droits);
+                if !c.is_empty() {
+                    alertes.push(format!("{d} : {}", c.join(", ")));
+                }
+            }
+            Err(e) => alertes.push(format!("{d} : droits illisibles ({e})")),
+        }
+    }
+    (!alertes.is_empty()).then(|| {
+        format!(
+            "Alerte : le dossier de l'Aide peut être modifié par un autre compte que le système et les administrateurs \
+             ({}) : PresentMon ne sera pas lancé",
+            alertes.join(" ; ")
+        )
+    })
+}
+
 /// Le texte de la réponse à une ligne de demande (`None` : ligne vide, pas de réponse), et le résumé pour le journal
 pub fn repondre(
     ligne: &str,
@@ -219,6 +284,12 @@ pub fn lancer<H: Hote>(h: Arc<H>, sid_recu: Option<&str>) {
         ""
     };
     journal.ecrire(s, &format!("Aide {} démarrée{mode} pour {sid_servi} (processus {})", demandes::VERSION, moi.pid));
+    // Son dossier doit être réservé au système et aux administrateurs (l'installation le fait) : sinon, c'est noté, et
+    // aucun programme de ce dossier n'est lancé avec ses droits
+    let dossier_ouvert = if moi.admin { alerte_dossier(s, &racine) } else { None };
+    if let Some(a) = &dossier_ouvert {
+        journal.ecrire(s, a);
+    }
     // Ses sessions de mesure restées ouvertes (Aide d'avant tuée ou plantée : la trace réseau, et la session des FPS
     // que PresentMon tué avec elle laisse dans Windows) sont fermées, seulement maintenant que cette Aide a le canal :
     // une seconde Aide du même compte ne coupe jamais les mesures de celle qui tourne (second audit du 09/11)
@@ -243,6 +314,7 @@ pub fn lancer<H: Hote>(h: Arc<H>, sid_recu: Option<&str>) {
         compte: moi.compte.clone(),
         pid: moi.pid,
         temp,
+        dossier_ouvert: dossier_ouvert.is_some(),
         mesures: Default::default(),
     });
     let en_cours = Arc::new(AtomicUsize::new(0));
@@ -373,5 +445,42 @@ mod tests {
             droits_canal(u, false, false),
             format!("D:P(D;;0x1f019f;;;NU)(A;;0x12019f;;;{u})(A;;0x1f019f;;;BA)")
         );
+    }
+
+    /// Audit du 06/12 : qui peut changer le dossier de l'Aide, d'après ses droits (sans le vrai disque)
+    #[test]
+    fn comptes_qui_peuvent_changer_le_dossier() {
+        use crate::systeme::{DroitLu, DroitsDossier};
+        let d = |sid: &str, masque: u32, herite_seulement: bool| DroitLu { sid: sid.into(), masque, herite_seulement };
+        let ti = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        // L'installation de Mindset : SYSTEM et Administrateurs en contrôle total, Utilisateurs en lecture
+        let pose = |l: Vec<DroitLu>| DroitsDossier { proprietaire: "S-1-5-32-544".into(), autorisations: Some(l) };
+        let base = vec![
+            d("S-1-5-18", 0x1f01ff, false),
+            d("S-1-5-32-544", 0x1f01ff, false),
+            d("S-1-5-32-545", 0x1200a9, false),
+        ];
+        assert!(comptes_qui_ecrivent(&pose(base.clone())).is_empty());
+        // Program Files : TrustedInstaller, et CREATOR OWNER seulement pour ce qui sera créé
+        let mut pf = base.clone();
+        pf.push(d(ti, 0x1f01ff, false));
+        pf.push(d("S-1-3-0", 0x1000_0000, true));
+        pf.push(d("S-1-15-2-1", 0x1200a9, false));
+        assert!(comptes_qui_ecrivent(&pose(pf)).is_empty());
+        // Les Utilisateurs en modification, un compte en ajout de fichiers, un droit générique « écriture »
+        let mut ouvert = base.clone();
+        ouvert.push(d("S-1-5-32-545", 0x1301bf, false));
+        ouvert.push(d("S-1-5-21-1-2-3-1001", 0x2, false));
+        ouvert.push(d("S-1-5-11", 0x4000_0000, false));
+        assert_eq!(comptes_qui_ecrivent(&pose(ouvert)), ["S-1-5-32-545", "S-1-5-21-1-2-3-1001", "S-1-5-11"]);
+        // Un droit seulement transmis à ce qui sera créé ne compte pas pour le dossier
+        let mut transmis = base.clone();
+        transmis.push(d("S-1-5-32-545", 0x1f01ff, true));
+        assert!(comptes_qui_ecrivent(&pose(transmis)).is_empty());
+        // Un propriétaire autre (il peut changer les droits), et aucune liste (tout le monde peut tout)
+        let p = DroitsDossier { proprietaire: "S-1-5-21-1-2-3-1001".into(), autorisations: Some(base) };
+        assert_eq!(comptes_qui_ecrivent(&p), ["S-1-5-21-1-2-3-1001"]);
+        let sans = DroitsDossier { proprietaire: "S-1-5-18".into(), autorisations: None };
+        assert_eq!(comptes_qui_ecrivent(&sans), ["S-1-1-0"]);
     }
 }

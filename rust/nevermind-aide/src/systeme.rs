@@ -310,8 +310,29 @@ pub enum Verrouillage {
     Occupe(String),
 }
 
+/// Une entrée « Autoriser » des droits d'un dossier
+#[derive(Clone, Debug)]
+pub struct DroitLu {
+    /// SID du compte ou du groupe (« S-1-5-32-545 »)
+    pub sid: String,
+    pub masque: u32,
+    /// Seulement transmise à ce que le dossier contiendra (INHERIT_ONLY_ACE) : ne compte pas pour lui
+    pub herite_seulement: bool,
+}
+
+/// Les droits d'un dossier, tels que Windows les donne
+#[derive(Clone, Debug)]
+pub struct DroitsDossier {
+    /// SID du propriétaire (il peut toujours changer les droits)
+    pub proprietaire: String,
+    /// Les entrées « Autoriser » ; `None` : aucune liste, tout le monde a tous les droits
+    pub autorisations: Option<Vec<DroitLu>>,
+}
+
 /// Ce dont le démarrage et l'écoute de l'Aide ont besoin, en plus des demandes
 pub trait Hote: Systeme {
+    /// Les droits de ce dossier (`Err` : illisibles)
+    fn droits_dossier(&self, dossier: &str) -> Result<DroitsDossier, String>;
     type E: Ecoute;
     /// Prend le verrou « une seule Aide à la fois » de ce nom (`Global\Nevermind-Aide-<sid>-<suffixe>`, voir
     /// `aide_regles::canal::nom_verrou`) : voir [`Verrouillage`]

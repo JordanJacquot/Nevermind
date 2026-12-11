@@ -25,8 +25,19 @@ pub struct EtatAide {
     pub pid: u32,
     /// Le dossier aide-temp, « \ » final compris (vide s'il n'a pas pu être préparé)
     pub temp: String,
+    /// Le dossier de l'Aide peut être modifié par un autre compte que le système et les administrateurs (vu au
+    /// démarrage) : PresentMon, pris dans ce dossier, n'est pas lancé
+    pub dossier_ouvert: bool,
     /// Les mesures continues en cours (PresentMon, trace réseau, compteurs TCP)
     pub mesures: Mesures,
+}
+
+/// PresentMon du dossier de Nevermind, seulement si ce dossier est protégé (voir `EtatAide::dossier_ouvert`)
+fn presentmon(s: &dyn Systeme, etat: &EtatAide) -> Result<String, String> {
+    if etat.dossier_ouvert {
+        return Err("Le dossier de Nevermind n'est pas protégé : l'Aide ne lance pas PresentMon.".into());
+    }
+    s.presentmon()
 }
 
 /// Fait la demande. `client` : le processus qui la fait (Nevermind), lu par Windows sur le canal (0 : inconnu).
@@ -235,13 +246,13 @@ pub fn faire(d: Demande, s: &dyn Systeme, client: u32, etat: &EtatAide) -> Resul
             {
                 return Ok(json!("rattachee"));
             }
-            let pm = s.presentmon()?;
+            let pm = presentmon(s, etat)?;
             m.fps.demarrer(s, &pm, pid)?;
             ok()
         }
         // Veille avant le lancement de jeux dont l'anti-triche refuse une mesure démarrée après eux
         Demande::FpsVeiller { noms } => {
-            let pm = s.presentmon()?;
+            let pm = presentmon(s, etat)?;
             etat.mesures.fps.veiller(s, &pm, &noms)?;
             ok()
         }
