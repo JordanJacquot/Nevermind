@@ -117,6 +117,17 @@ pub fn program_files() -> Option<PathBuf> {
     dossier(&FOLDERID_ProgramFiles)
 }
 
+/// Annule la lecture (ou l'écriture) où le fil `fil` est bloqué : le tube d'un Streamlabs qui ne répond plus
+/// (tube.rs). Un fil qui n'attend rien : rien n'est fait.
+pub fn annuler_attente(fil: &std::thread::JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY : la poignée du fil reste valable tant que son JoinHandle existe (emprunté ici) ; un fil qui n'attend
+    // aucune lecture rend seulement une erreur, ignorée
+    unsafe {
+        let _ = windows::Win32::System::IO::CancelSynchronousIo(HANDLE(fil.as_raw_handle()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

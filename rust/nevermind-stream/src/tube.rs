@@ -3,12 +3,13 @@
 //! ouvert, sous le compte de l'utilisateur, sans droits administrateur.
 //!
 //! Une demande attend sa réponse au plus [`DELAI`] : un Streamlabs qui ne répond pas ne bloque jamais Nevermind (la
-//! lecture se fait sur un fil à part, abandonné après le délai). Les messages qui ne sont pas la réponse (les
-//! événements de Streamlabs) sont ignorés.
+//! lecture se fait sur un fil à part, abandonné après le délai, et sa lecture alors annulée pour que le fil finisse).
+//! Les messages qui ne sont pas la réponse (les événements de Streamlabs) sont ignorés.
 
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Le tube de Streamlabs Desktop
@@ -50,23 +51,64 @@ pub fn reponse(recu: &[u8], id: u64) -> Option<Result<Value, String>> {
 
 /// Une demande à l'API de Streamlabs par ce tube, et sa réponse
 pub fn appeler(tube: &str, ressource: &str, methode: &str, args: &[Value]) -> Result<Value, String> {
+    appeler_en(tube, DELAI, ressource, methode, args).0
+}
+
+/// [`appeler`] avec son délai. Pas de réponse à temps : la lecture abandonnée est annulée par un petit fil à part
+/// (rendu ici pour les essais : il dit si le fil de lecture a bien fini). Avant (audit du 11/12), le fil de lecture
+/// restait bloqué pour toujours sur un Streamlabs planté, un de plus à chaque clic.
+fn appeler_en(
+    tube: &str,
+    delai: Duration,
+    ressource: &str,
+    methode: &str,
+    args: &[Value],
+) -> (Result<Value, String>, Option<std::thread::JoinHandle<bool>>) {
     let id = NUMERO.fetch_add(1, Ordering::Relaxed);
     let message = demande(id, ressource, methode, args);
     let tube = tube.to_string();
+    let abandon = Arc::new(AtomicBool::new(false));
+    let ab = abandon.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("streamlabs-api".into())
-        .spawn(move || {
-            let _ = tx.send(echanger(&tube, &message, id));
-        })
-        .map_err(|e| format!("fil de l'API : {e}"))?;
-    rx.recv_timeout(DELAI).unwrap_or_else(|_| Err("Streamlabs ne répond pas".into()))
+    let fil = match std::thread::Builder::new().name("streamlabs-api".into()).spawn(move || {
+        let _ = tx.send(echanger(&tube, &message, id, &ab));
+    }) {
+        Ok(f) => f,
+        Err(e) => return (Err(format!("fil de l'API : {e}")), None),
+    };
+    match rx.recv_timeout(delai) {
+        Ok(r) => (r, None),
+        Err(_) => (Err("Streamlabs ne répond pas".into()), annuler(fil, abandon)),
+    }
 }
 
-fn echanger(tube: &str, message: &[u8], id: u64) -> Result<Value, String> {
+/// Annule la lecture (ou l'écriture) bloquée du fil abandonné, sans faire attendre l'appelant : redemandé quelques
+/// fois, au cas où le fil n'était pas encore entré dans la lecture au premier essai
+fn annuler(fil: std::thread::JoinHandle<()>, abandon: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<bool>> {
+    abandon.store(true, Ordering::Relaxed);
+    std::thread::Builder::new()
+        .name("streamlabs-annule".into())
+        .spawn(move || {
+            for _ in 0..50 {
+                if fil.is_finished() {
+                    return true;
+                }
+                #[cfg(windows)]
+                crate::windows::annuler_attente(&fil);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            fil.is_finished()
+        })
+        .ok()
+}
+
+fn echanger(tube: &str, message: &[u8], id: u64, abandon: &AtomicBool) -> Result<Value, String> {
     // (toutes les instances du tube occupées, ERROR_PIPE_BUSY 231 : réessayé un instant)
     let mut f = None;
     for _ in 0..20 {
+        if abandon.load(Ordering::Relaxed) {
+            return Err("Streamlabs ne répond pas".into());
+        }
         match std::fs::OpenOptions::new().read(true).write(true).open(tube) {
             Ok(x) => {
                 f = Some(x);
@@ -82,6 +124,9 @@ fn echanger(tube: &str, message: &[u8], id: u64) -> Result<Value, String> {
     let mut recu = Vec::new();
     let mut tampon = vec![0u8; 64 * 1024];
     loop {
+        if abandon.load(Ordering::Relaxed) {
+            return Err("Streamlabs ne répond pas".into());
+        }
         let n = f.read(&mut tampon).map_err(|e| format!("tube de Streamlabs : {e}"))?;
         if n == 0 {
             return Err("Streamlabs a fermé le tube sans répondre".into());
@@ -127,5 +172,40 @@ mod tests {
     fn tube_absent() {
         let r = appeler(r"\\.\pipe\nevermind-essai-tube-absent", "StreamingService", "getModel", &[]);
         assert!(r.is_err());
+    }
+
+    /// Audit du 11/12 : un Streamlabs planté (tube ouvert, aucune réponse) laissait un fil bloqué pour toujours à
+    /// chaque clic. La demande rend la main au bout du délai, et la lecture abandonnée est annulée.
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)] // (le faux tube des essais seulement)
+    fn streamlabs_muet_la_lecture_abandonnee_est_annulee() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let nom = format!(r"\\.\pipe\nevermind-essai-muet-{}", std::process::id());
+        // (un faux Streamlabs : le tube existe, personne n'y répond jamais)
+        let serveur = unsafe {
+            CreateNamedPipeW(
+                &windows::core::HSTRING::from(nom.as_str()),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                None,
+            )
+        };
+        assert!(!serveur.is_invalid(), "{:?}", windows::core::Error::from_thread());
+        let debut = std::time::Instant::now();
+        let (r, annule) = appeler_en(&nom, Duration::from_millis(500), "StreamingService", "getModel", &[]);
+        assert_eq!(r, Err("Streamlabs ne répond pas".into()));
+        assert!(debut.elapsed() < Duration::from_secs(3));
+        let fini = annule.expect("fil d'annulation").join().unwrap();
+        assert!(fini, "le fil de lecture est resté bloqué sur le tube muet");
+        unsafe {
+            let _ = CloseHandle(serveur);
+        }
     }
 }
