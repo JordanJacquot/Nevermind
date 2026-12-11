@@ -134,6 +134,7 @@ if ($Avant) {
     $ErrorActionPreference = 'Continue'
     & git -C $racine cat-file -e "$Avant^{commit}" 2>$null
     $existe = $LASTEXITCODE -eq 0
+    $global:LASTEXITCODE = 0  # (« introuvable » ne doit pas devenir le code de sortie de l'étape : le choix est fait)
     $ErrorActionPreference = 'Stop'
     if (-not $existe) { return Write-Sortie $true "commit d'avant introuvable ($Avant)" @() @() }
     if (-not $Apres) { $Apres = 'HEAD' }
