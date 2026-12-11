@@ -55,6 +55,8 @@ const SANS_LECTURE_MAX: f64 = 10.0;
 struct Session {
     jeu: String,
     pid: u32,
+    /// Le premier programme de la partie (le travail de fond du mode jeu rend les applis fermées pour lui)
+    premier_pid: u32,
     proc_nom: String,
     debut: f64,
     /// Le début, pour mode-jeu.json (`Start`)
@@ -65,6 +67,12 @@ struct Session {
 /// La mesure des FPS d'une partie ($script:FpsTarget)
 struct Cible {
     pid: u32,
+    /// Le nom du programme du jeu (sans .exe), et tous ses programmes ouverts (un jeu ouvert plusieurs fois :
+    /// plusieurs comptes). `par_nom` : la mesure suit tous les programmes de ce nom (veille de l'Aide), seules les images de
+    /// celui au premier plan comptent (choix de Jordan du 11/12)
+    proc_nom: String,
+    pids: Vec<u32>,
+    par_nom: bool,
     nom: String,
     cle: String,
     debut: f64,
@@ -273,6 +281,7 @@ impl BlocPerf {
             self.session = Some(Session {
                 jeu: ch(j.get("Game")),
                 pid,
+                premier_pid: pid,
                 proc_nom,
                 debut: t,
                 debut_iso: ch(j.get("Start")),
@@ -317,6 +326,7 @@ impl BlocPerf {
         self.session = Some(Session {
             jeu: jeu_nom.into(),
             pid,
+            premier_pid: pid,
             proc_nom: proc_nom.into(),
             debut: t,
             debut_iso: debut_iso.clone(),
@@ -396,7 +406,7 @@ impl BlocPerf {
     /// début de partie, comme avant). La partie est déjà finie (ou une autre a commencé) : relancées tout de suite.
     fn noter_fermees(&mut self, ctx: &Contexte, pid: u32, fermees: Vec<Fermee>, effets: &mut Effets, bulle: bool) {
         let f = Self::fichier_mode_jeu(ctx);
-        let Some(s) = self.session.as_mut().filter(|s| s.pid == pid) else {
+        let Some(s) = self.session.as_mut().filter(|s| s.pid == pid || s.premier_pid == pid) else {
             if !fermees.is_empty() {
                 // (la remise en état : en priorité, jamais refusée ni retardée ; ajustement A du lot A)
                 let geste = ctx.geste_prioritaire("Fin de partie", PAGE);
@@ -449,7 +459,7 @@ impl BlocPerf {
         self.fps_a_reprendre = false;
         let Some(s) = self.session.take() else { return };
         ctx.refus_partie_finie();
-        if self.cible.as_ref().is_some_and(|c| c.pid == s.pid) {
+        if self.cible.as_ref().is_some_and(|c| c.pid == s.pid || c.pids.contains(&s.pid)) {
             self.arreter_cible(ctx, false);
         }
         // (veille redemandée dès le prochain passage : un jeu relancé aussitôt la trouve prête)
@@ -478,11 +488,53 @@ impl BlocPerf {
         effets.ajouter(Effet::Rafraichir);
     }
 
+    /// Un autre programme ouvert du même jeu que la partie `s`, dont le premier s'est fermé : celui que la mesure des FPS
+    /// suit s'il vit encore, sinon un programme du même nom reconnu comme ce jeu (même chemin)
+    fn autre_fenetre(&mut self, s: &Session) -> Option<u32> {
+        if let Some(p) = self.cible.as_ref().filter(|c| texte::egal(&c.proc_nom, &s.proc_nom)).map(|c| c.pid)
+            && p != s.pid
+            && self.sys().vivant(p)
+        {
+            return Some(p);
+        }
+        let mut ouverts: Vec<jeu::Ouvert> = self
+            .sys()
+            .programmes()
+            .into_iter()
+            .filter(|p| p.pid != s.pid && !s.proc_nom.is_empty() && texte::egal(&p.nom, &s.proc_nom))
+            .map(|p| jeu::Ouvert { pid: p.pid, nom: p.nom, chemin: String::new() })
+            .collect();
+        for o in &mut ouverts {
+            o.chemin = self.sys().chemin(o.pid);
+        }
+        jeu::detecter(&self.index, &ouverts).filter(|(n, _)| *n == s.jeu).map(|x| x.1)
+    }
+
+    /// La partie continue sur un autre programme du même jeu (mode-jeu.json suit, pour la reprise)
+    fn suivre_autre_fenetre(&mut self, ctx: &Contexte, s: &Session, autre: u32) {
+        if let Some(x) = self.session.as_mut() {
+            x.pid = autre;
+        }
+        ctx.journal(&format!("Mode jeu : {} encore ouvert dans une autre fenêtre, la partie continue", s.jeu));
+        if !s.fermees.is_empty()
+            && let Some(v) = jeu::fichier_partie(&s.jeu, autre, &s.proc_nom, &s.debut_iso, &s.fermees)
+            && let Err(e) = fichier::ecrire(&Self::fichier_mode_jeu(ctx), &v, false)
+        {
+            ctx.journal(&format!("Mode jeu : liste des applis fermées non enregistrée ({e})"));
+        }
+    }
+
     /// Test-GameRunning (toutes les 5 s)
     fn detection(&mut self, ctx: &Contexte, effets: &mut Effets) {
-        if let Some(s) = &self.session {
+        if let Some(s) = self.session.clone() {
             let pid = s.pid;
             if !self.sys().vivant(pid) {
+                // (choix de Jordan du 11/12 : un jeu ouvert plusieurs fois, plusieurs comptes, finissait sa partie
+                //  à la fermeture du premier ; elle continue tant qu'un de ses programmes reste ouvert)
+                if let Some(autre) = self.autre_fenetre(&s) {
+                    self.suivre_autre_fenetre(ctx, &s, autre);
+                    return;
+                }
                 self.fin_partie(ctx, effets);
                 // (audit du 28/11 : la veille repart 1 s après la fin de la partie, pas 5 s plus tard ; un jeu à
                 //  anti-triche lancé juste après, BF6 6 s après un autre jeu, la trouvait encore coupée et sa mesure
@@ -673,6 +725,43 @@ impl BlocPerf {
     // -----------------------------------------------------------------------
     // Mesure des FPS d'une partie
     // -----------------------------------------------------------------------
+    /// Les programmes ouverts du même jeu que `pid` : même nom de programme, et même chemin quand les deux se lisent ;
+    /// `pid` d'abord s'il vit (choix de Jordan du 11/12 : un jeu ouvert plusieurs fois, plusieurs comptes)
+    fn memes_processus(&mut self, proc_nom: &str, chemin: &str, pid: u32) -> Vec<u32> {
+        if proc_nom.is_empty() {
+            return Vec::new();
+        }
+        let progs = self.sys().programmes();
+        let mut l = Vec::new();
+        for p in progs.iter().filter(|p| texte::egal(&p.nom, proc_nom)) {
+            if p.pid != pid && !chemin.is_empty() {
+                let c = self.sys().chemin(p.pid);
+                if !c.is_empty() && !texte::egal(&c, chemin) {
+                    continue;
+                }
+            }
+            if p.pid == pid {
+                l.insert(0, p.pid);
+            } else {
+                l.push(p.pid);
+            }
+        }
+        l
+    }
+
+    /// La mesure d'un jeu ouvert plusieurs fois suit tous ses programmes : PresentMon guette son nom (la veille de
+    /// l'Aide, `fps.veiller`), puis la mesure s'y rattache (`fps.demarrer`). Pas pour un jeu guetté avant son lancement :
+    /// sa veille tourne déjà, et la relancer après lui serait refusé par son anti-triche.
+    fn veille_du_jeu(ctx: &Contexte, proc_nom: &str) {
+        let n = format!("{}.exe", proc_nom.to_lowercase());
+        if !jeu::nom_jeu_valable(&n) || Self::veille_jeux(ctx).contains(&n) {
+            return;
+        }
+        if let Err(e) = ctx.aide_texte("fps.veiller", &json!({ "Noms": [n] }).to_string(), 15000) {
+            ctx.journal(&format!("Mesure des FPS : {n} ouvert plusieurs fois, suivi par son nom impossible ({e})"));
+        }
+    }
+
     fn demarrer_cible(&mut self, ctx: &Contexte, pid: u32, nom: &str, exe: &str, effets: &mut Effets) {
         let pm = ctx.appli.join("outils-tiers").join("PresentMon.exe");
         if !self.sys().fichier_existe(&pm.to_string_lossy()) {
@@ -693,6 +782,12 @@ impl BlocPerf {
             return;
         }
         self.fps_a_reprendre = false;
+        let chemin = self.sys().chemin(pid);
+        let pids = self.memes_processus(exe, &chemin, pid);
+        // (un jeu ouvert plusieurs fois : la mesure suit tous ses programmes, par leur nom)
+        if pids.len() >= 2 {
+            Self::veille_du_jeu(ctx, exe);
+        }
         let attache = match ctx.aide_texte("fps.demarrer", &format!("{{\"Pid\":{pid}}}"), 15000) {
             Ok(r) => r == "rattachee",
             // (l'Aide n'a pas été jointe, ou un arrêt partait encore : la mesure est redemandée pendant la même partie
@@ -711,12 +806,21 @@ impl BlocPerf {
             "Mesure des FPS : par l'Aide{}",
             if attache { ", reprise de la veille lancée avant le jeu" } else { "" }
         ));
-        let chemin = self.sys().chemin(pid);
         let t = self.maintenant();
         let mut releves = diag::Releves::default();
         releves.chemin = chemin;
+        let par_nom = attache;
+        if par_nom && pids.len() >= 2 {
+            ctx.journal(&format!(
+                "Mesure des FPS : {nom} est ouvert {} fois, seules les images de la fenêtre au premier plan comptent",
+                pids.len()
+            ));
+        }
         self.cible = Some(Cible {
             pid,
+            proc_nom: exe.to_string(),
+            pids,
+            par_nom,
             nom: nom.into(),
             cle: exe.to_lowercase(),
             debut: t,
@@ -798,9 +902,17 @@ impl BlocPerf {
         if !ctx.mesures_aide() {
             return;
         }
+        // (un jeu ouvert plusieurs fois : la mesure reprend sur tous ses programmes, par leur nom)
+        if c.pids.len() >= 2 {
+            Self::veille_du_jeu(ctx, &c.proc_nom);
+        }
         match ctx.aide_texte("fps.demarrer", &format!("{{\"Pid\":{}}}", c.pid), 15000) {
             Ok(r) => {
                 c.a_reprendre = false;
+                c.par_nom = r == "rattachee";
+                if !c.par_nom {
+                    c.images.pid = Some(c.pid);
+                }
                 c.distant = true;
                 c.derniere_lecture = maintenant;
                 ctx.journal(&format!(
@@ -818,15 +930,82 @@ impl BlocPerf {
         }
     }
 
-    /// Update-FpsTarget (toutes les 500 ms)
-    fn tick_cible(&mut self, ctx: &Contexte, effets: &mut Effets) {
-        let Some(pid) = self.cible.as_ref().map(|c| c.pid) else { return };
-        if !self.sys().vivant(pid) {
-            self.arreter_cible(ctx, false);
+    /// Le programme mesuré s'est fermé : la mesure passe à un autre programme ouvert du même jeu (celui de la partie
+    /// d'abord). Aucun : `None`, la mesure finit.
+    fn cible_suivante(&mut self, ctx: &Contexte) -> Option<u32> {
+        let (ancien, proc_nom, chemin) =
+            self.cible.as_ref().map(|c| (c.pid, c.proc_nom.clone(), c.releves.chemin.clone()))?;
+        let mut pids = self.memes_processus(&proc_nom, &chemin, ancien);
+        pids.retain(|p| *p != ancien);
+        if let Some(sp) = self.session.as_ref().map(|s| s.pid)
+            && let Some(i) = pids.iter().position(|p| *p == sp)
+        {
+            let x = pids.remove(i);
+            pids.insert(0, x);
+        }
+        let nouveau = *pids.first()?;
+        let t = self.maintenant();
+        let c = self.cible.as_mut()?;
+        c.pid = nouveau;
+        c.pids = pids;
+        c.images.pid = Some(nouveau);
+        if !c.par_nom {
+            // (PresentMon suivait le seul programme fermé, et s'est arrêté avec lui : la mesure est redemandée)
+            c.a_reprendre = true;
+            c.prochaine_reprise = t;
+        }
+        ctx.journal(&format!("Mesure des FPS : {} encore ouvert dans une autre fenêtre, la mesure continue", c.nom));
+        Some(nouveau)
+    }
+
+    /// Toutes les 10 s : les programmes ouverts du jeu mesuré. Un deuxième s'est ouvert (un autre compte) alors que
+    /// PresentMon ne suit que le premier : la mesure passe au suivi par le nom du programme.
+    fn suivre_les_fenetres(&mut self, ctx: &Contexte, pid: u32) {
+        let Some((proc_nom, chemin)) = self.cible.as_ref().map(|c| (c.proc_nom.clone(), c.releves.chemin.clone()))
+        else {
+            return;
+        };
+        let pids = self.memes_processus(&proc_nom, &chemin, pid);
+        let Some(c) = self.cible.as_mut() else { return };
+        if !pids.is_empty() {
+            c.pids = pids;
+        }
+        if c.pids.len() < 2 || c.par_nom || c.refus || c.a_reprendre || !c.distant {
             return;
         }
+        Self::veille_du_jeu(ctx, &c.proc_nom);
+        match ctx.aide_texte("fps.demarrer", &format!("{{\"Pid\":{pid}}}"), 15000) {
+            Ok(r) if r == "rattachee" => {
+                c.par_nom = true;
+                ctx.journal(&format!(
+                    "Mesure des FPS : {} est ouvert {} fois, seules les images de la fenêtre au premier plan comptent",
+                    c.nom,
+                    c.pids.len()
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                c.a_reprendre = true;
+                c.prochaine_reprise = 0.0;
+            }
+        }
+    }
+
+    /// Update-FpsTarget (toutes les 500 ms)
+    fn tick_cible(&mut self, ctx: &Contexte, effets: &mut Effets) {
+        let Some(mut pid) = self.cible.as_ref().map(|c| c.pid) else { return };
+        if !self.sys().vivant(pid) {
+            // (un jeu ouvert plusieurs fois : la mesure continue tant qu'un de ses programmes reste ouvert)
+            match self.cible_suivante(ctx) {
+                Some(p) => pid = p,
+                None => {
+                    self.arreter_cible(ctx, false);
+                    return;
+                }
+            }
+        }
         let (fg, _) = self.sys().devant();
-        let devant = fg == pid;
+        let devant = fg == pid || self.cible.as_ref().is_some_and(|c| c.par_nom && c.pids.contains(&fg));
         let veille = Self::veille_jeux(ctx);
         let t = self.maintenant();
         let mut lire_sys = false;
@@ -835,6 +1014,10 @@ impl BlocPerf {
         {
             let Some(c) = self.cible.as_mut() else { return };
             c.images.en_pause = !devant;
+            // (choix de Jordan du 11/12 : les images comptées sont celles du programme au premier plan)
+            if devant && c.par_nom {
+                c.images.pid = Some(fg);
+            }
             c.ticks += 1;
             let sans_image = c.images.nombre() == 0;
             // (l'Aide qui ne répond pas n'est pas l'anti-triche qui bloque : ce temps-là ne compte pas ; lot G)
@@ -892,12 +1075,14 @@ impl BlocPerf {
             }
         }
         if lire_procs {
+            self.suivre_les_fenetres(ctx, pid);
             let soi = std::process::id();
+            let du_jeu = self.cible.as_ref().map(|c| c.pids.clone()).unwrap_or_default();
             let progs: Vec<String> = self
                 .sys()
                 .programmes()
                 .into_iter()
-                .filter(|p| p.pid > 4 && p.pid != pid && p.pid != soi)
+                .filter(|p| p.pid > 4 && p.pid != pid && p.pid != soi && !du_jeu.contains(&p.pid))
                 .map(|p| format!("{}|{}|{}|{}", p.pid, p.nom, p.cpu, p.memoire))
                 .collect();
             if let Some(c) = self.cible.as_mut() {

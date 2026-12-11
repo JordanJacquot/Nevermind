@@ -545,3 +545,70 @@ fn seules_les_images_du_programme_mesure_comptent() {
     tout.ligne("jeu.exe,20,100.0");
     assert_eq!(tout.nombre(), 2, "sans programme donné, tout compte");
 }
+
+/// Choix de Jordan du 11/12 (audit du 06/12, constat 3) : un jeu ouvert plusieurs fois (plusieurs comptes) était
+/// mesuré sur la seule fenêtre trouvée en premier, et la partie finissait quand elle se fermait. Maintenant la mesure
+/// suit tous ses programmes par leur nom, compte les images de celui au premier plan, et la partie finit quand le
+/// dernier se ferme.
+#[test]
+fn un_jeu_ouvert_plusieurs_fois_suit_la_fenetre_devant() {
+    use nevermind_perf::systeme::Partage;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    let ctx = contexte("multi-compte").partage();
+    let demandes: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&demandes);
+    ctx.fausse_aide(Arc::new(move |a: &str, p: &Value| {
+        let mut l = d.lock().unwrap();
+        l.push((a.to_string(), p.clone()));
+        // (rattachée seulement si la veille sur le nom du jeu a été demandée avant)
+        let veille = l.iter().any(|(x, p)| x == "fps.veiller" && p.to_string().contains("monjeu.exe"));
+        Ok(match a {
+            "fps.demarrer" => json!(if veille { "rattachee" } else { "nouvelle" }),
+            // Le compte 10 tourne à 100 FPS (10 ms), le compte 20, au premier plan, à 20 FPS (50 ms)
+            "fps.lire" => json!(format!(
+                "Application,ProcessID,MsBetweenPresents\n{}",
+                "MonJeu.exe,10,10.0\nMonJeu.exe,20,50.0\n".repeat(6)
+            )),
+            _ => json!("ok"),
+        })
+    }));
+    let _ = ctx.ecrire_reglage("FpsMeasure", json!(true), false);
+    let exe = r"C:\Jeux\MonJeu\MonJeu.exe";
+    let compte = |pid| Programme { pid, nom: "MonJeu".into(), ..Default::default() };
+    let partage = Arc::new(Mutex::new(Partage { progs: vec![compte(10), compte(20)], premier_plan: 20 }));
+    let mut s = pc();
+    s.partage = Some(Arc::clone(&partage));
+    s.chemins.insert(10, exe.into());
+    s.chemins.insert(20, exe.into());
+    s.fichiers.push(ctx.appli.join("outils-tiers").join("PresentMon.exe").to_string_lossy().to_string());
+    let mut b = BlocPerf::avec(Box::new(s), Box::new(FauxCompteur::default()));
+    let mut e = Effets::default();
+    b.signal(&ctx, "jeux-liste", &json!([{ "nom": "MonJeu", "exes": [exe], "source": "Steam" }]), &mut e);
+    faire(&mut b, &ctx, true, 60.0, &mut e);
+    let journal = || std::fs::read_to_string(ctx.donnees.join("journal.txt")).unwrap_or_default();
+    assert!(journal().contains("MonJeu est ouvert 2 fois"), "{}", journal());
+    assert!(
+        demandes.lock().unwrap().iter().any(|(a, p)| a == "fps.veiller" && p["Noms"] == json!(["monjeu.exe"])),
+        "la mesure ne suit pas le jeu par son nom"
+    );
+    // Le premier compte se ferme : la partie continue sur l'autre
+    partage.lock().unwrap().progs = vec![compte(20)];
+    faire(&mut b, &ctx, true, 12.0, &mut e);
+    assert!(!signaux(&e).iter().any(|(n, _)| n == "partie-finie"), "la partie a fini alors qu'un compte reste ouvert");
+    assert!(journal().contains("MonJeu encore ouvert dans une autre fenêtre, la partie continue"), "{}", journal());
+    // Le dernier se ferme : la partie finit, et son bilan ne compte que les images du compte au premier plan
+    partage.lock().unwrap().progs.clear();
+    faire(&mut b, &ctx, true, 6.0, &mut e);
+    assert!(signaux(&e).iter().any(|(n, _)| n == "partie-finie"), "la partie ne finit pas avec le dernier compte");
+    let fichier = ctx.donnees.join("fps.json");
+    let debut = Instant::now();
+    while !fichier.exists() && debut.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+        faire(&mut b, &ctx, true, 0.5, &mut e);
+    }
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&fichier).expect("fps.json")).unwrap();
+    let partie = if v.is_array() { v[0].clone() } else { v };
+    let moyenne = partie["Avg"].as_f64().unwrap();
+    assert!((moyenne - 20.0).abs() < 0.5, "moyenne {moyenne} : les images d'un autre compte ont compté");
+}
