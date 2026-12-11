@@ -1657,12 +1657,39 @@ function Test-Cas14 {
 }
 
 # =====================================================================================================================
+# 15. Passer le réseau de la connexion en Public (reseau.public, Aide en Rust seulement : WMI, MSFT_NetConnectionProfile)
+#     Audit du 06/12 : jamais essayé sur un vrai Windows. Le réseau est d'abord mis en Privé ici, puis l'Aide doit le
+#     passer en Public ; un numéro écrit en texte et une carte absente sont refusés sans rien changer.
+# =====================================================================================================================
+function Test-Cas15 {
+    Write-Partie '15. Passer le réseau de la connexion en Public par l''Aide (WMI)'
+    Reset-Machine
+    $e = Get-Compte $NomElodie
+    $null = Install-Appli $InstallateurNeuf $PaquetEssai $e.Sid
+    $carte = Get-CarteEssai
+    $categorie = { [string](@(Get-NetConnectionProfile -InterfaceIndex $carte.Index -ErrorAction SilentlyContinue)[0].NetworkCategory) }
+    Write-Host "         | carte $($carte.Index) « $($carte.Nom) » : réseau $(& $categorie) au départ" -ForegroundColor DarkGray
+    try { Set-NetConnectionProfile -InterfaceIndex $carte.Index -NetworkCategory Private -ErrorAction Stop } catch { Add-Note "réseau pas mis en Privé avant l'essai : $($_.Exception.Message)" }
+    Test-Cas "le réseau de la carte $($carte.Index) est en Privé avant la demande ($(& $categorie))" { (& $categorie) -eq 'Private' }
+    $refus = @(@{ Nom = 'texte'; Action = 'reseau.public'; P = @{ Index = "$($carte.Index)" } }, @{ Nom = 'absente'; Action = 'reseau.public'; P = @{ Index = 999999 } })
+    $s1 = Invoke-Client $e @{ Mode = 'appel'; SansDemande = $true; Actions = $refus }
+    Test-Cas 'un numéro écrit en texte et une carte absente sont refusés' { -not @($refus | Where-Object { ($s1.R -and $s1.R.PSObject.Properties[$_.Nom]) -or -not ($s1.E -and $s1.E.PSObject.Properties[$_.Nom]) }).Count }
+    Test-Cas "après ces refus, le réseau est toujours en Privé ($(& $categorie))" { (& $categorie) -eq 'Private' }
+    $s2 = Invoke-Client $e @{ Mode = 'appel'; SansDemande = $true; Actions = @(@{ Nom = 'public'; Action = 'reseau.public'; P = @{ Index = $carte.Index } }) }
+    $erreur = if ($s2.E -and $s2.E.PSObject.Properties['public']) { [string]$s2.E.public } else { '' }
+    if ($erreur) { Write-Host "         | réponse de l'Aide : $erreur" -ForegroundColor DarkGray }
+    Test-Cas "l'Aide accepte de passer le réseau en Public (réponse « ok »$(if ($erreur) { " ; erreur : $erreur" }))" { $s2.R -and [string]$s2.R.public -eq 'ok' }
+    Test-Cas "le réseau de la carte est maintenant en Public ($(& $categorie))" { Wait-Jusque { (& $categorie) -eq 'Public' } 15 }
+    Stop-Aides
+}
+
+# =====================================================================================================================
 $titres = @{ 0 = 'Préparation'; 1 = 'Installation : tâche SYSTEM pour Élodie'; 2 = 'Élodie obtient des actions en lecture seule'; 3 = 'Un autre compte refusé'
     4 = 'Mise à jour depuis Nevermind 1.10.0'; 5 = 'Repli par la demande de Windows'; 6 = 'Désinstallation'; 7 = 'Environnement d''Élodie'
     8 = 'Changement de nom : mise à jour par le nouveau Mindset, une seule instance'; 9 = 'Aide lancée en secours par la demande de Windows'
     10 = 'Tout optimiser puis tout restaurer'; 11 = 'Banc PowerShell / Rust sous un compte sans droits'; 13 = 'Relancer la carte réseau de la connexion'
-    14 = 'Veille des FPS et de la trace réseau avant un jeu, puis mesure' }
-if (-not $titres.ContainsKey($Cas)) { Write-Host 'Indique -Cas 0 (préparation), -Cas 1 à 11, -Cas 13 ou -Cas 14.' -ForegroundColor Yellow; exit 2 }
+    14 = 'Veille des FPS et de la trace réseau avant un jeu, puis mesure'; 15 = 'Réseau passé en Public par l''Aide (WMI)' }
+if (-not $titres.ContainsKey($Cas)) { Write-Host 'Indique -Cas 0 (préparation), -Cas 1 à 11, -Cas 13, -Cas 14 ou -Cas 15.' -ForegroundColor Yellow; exit 2 }
 try {
     switch ($Cas) {
         0 { if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "| Cas | Quoi | Résultat |`n|---|---|---|`n", (New-Object Text.UTF8Encoding $false)) }; Initialize-Essai }
@@ -1679,6 +1706,7 @@ try {
         11 { Test-Cas11 }
         13 { Test-Cas13 }
         14 { Test-Cas14 }
+        15 { Test-Cas15 }
     }
 } catch {
     $script:Echoues.Add("erreur : $($_.Exception.Message)")
