@@ -32,6 +32,8 @@ impl AideSurPlace {
             compte: moi.compte.clone(),
             pid: moi.pid,
             temp: String::new(),
+            // (le désinstalleur ne lance jamais PresentMon)
+            dossier_ouvert: false,
             mesures: Default::default(),
         };
         AideSurPlace { systeme, etat, journal: Journal::default(), pare_feu_illisible: false }
