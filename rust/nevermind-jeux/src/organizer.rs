@@ -88,6 +88,8 @@ pub struct Config {
     pub touches: Vec<(String, String)>,
     /// La touche que chaque touche simulée fait dans le jeu : S1 à S3 (« Sends » dans organizer.json).
     pub envois: Vec<(String, String)>,
+    /// « Ctrl + clic » : le clic se fait dans le jeu, puis le perso suivant passe devant (« ClickNext »).
+    pub clic_suivant: bool,
 }
 
 impl Default for Config {
@@ -106,6 +108,7 @@ impl Default for Config {
             classes: Vec::new(),
             touches,
             envois: Vec::new(),
+            clic_suivant: false,
         }
     }
 }
@@ -187,12 +190,13 @@ impl Config {
         let mut c = Config::default();
         let Some(j) = j.filter(|j| vrai(j)) else { return (c, None) };
         let r: Result<(), String> = (|| {
-            for (k, champ) in [("On", 0), ("Bar", 1), ("BarAlways", 2)] {
+            for (k, champ) in [("On", 0), ("Bar", 1), ("BarAlways", 2), ("ClickNext", 3)] {
                 if let Some(v) = j.get(k).filter(|v| !v.is_null()) {
                     let b = vrai(v);
                     match champ {
                         0 => c.on = b,
                         1 => c.barre = b,
+                        3 => c.clic_suivant = b,
                         _ => c.barre_toujours = b,
                     }
                 }
@@ -242,6 +246,9 @@ impl Config {
                 e.insert(k.clone(), Value::String(v.clone()));
             }
             j["Sends"] = Value::Object(e);
+        }
+        if self.clic_suivant {
+            j["ClickNext"] = Value::Bool(true);
         }
         j
     }
@@ -665,6 +672,15 @@ mod tests {
         assert_eq!(lire_titre("Bob - Dofus 2.70"), ("Bob".into(), String::new()));
         assert_eq!(lire_titre("Dofus"), (String::new(), String::new()));
         assert_eq!(lire_titre("Dofus - 3.0"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn clic_suivant_enregistre() {
+        // (éteint au départ, et absent du fichier tant qu'il n'est pas allumé)
+        let mut c = Config::default();
+        assert!(!c.clic_suivant && c.vers_json().get("ClickNext").is_none());
+        c.clic_suivant = true;
+        assert!(Config::depuis(Some(&c.vers_json())).0.clic_suivant);
     }
 
     #[test]

@@ -40,6 +40,7 @@ enum Zone {
     Activer,
     Barre,
     Toujours,
+    Clic,
     Remettre,
     Touche(String),
     Poignee(String),
@@ -409,7 +410,11 @@ impl FenetreVue {
             self.zones.push((bb, Zone::Touche(k.action.clone())));
             cy += rh + 8.0 * s;
         }
-        let fin_r = cy + 15.0 * s - 8.0 * s;
+        cy += 4.0 * s;
+        let haut_c = cy;
+        cy = self.interrupteur(&mut corps, cx, cy, cl, v::CLIC, v::CLIC_SOUS, m.clic, Zone::Clic);
+        infobulles.push(((cx, haut_c, cl, cy - haut_c - 10.0 * s), v::CLIC_AIDE));
+        let fin_r = cy + 15.0 * s - 10.0 * s;
         self.carte(&mut t, xb, haut, l2, fin_r - haut);
         self.peindre(&mut t, corps);
 
@@ -1121,6 +1126,10 @@ fn evenement(e: &mut Etat, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 Zone::Toujours => {
                     let b = !veille.config.barre_toujours;
                     veille.regler_barre(bureau, true, b);
+                }
+                Zone::Clic => {
+                    let c = !veille.config.clic_suivant;
+                    veille.regler_clic(bureau, c);
                 }
                 Zone::Remettre => {
                     veille.oublier_position(bureau);

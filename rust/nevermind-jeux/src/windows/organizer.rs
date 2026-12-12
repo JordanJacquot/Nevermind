@@ -20,7 +20,7 @@ use dessin::Couleur;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -38,12 +38,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HHOOK, HWND_MESSAGE, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW, SW_RESTORE, SetForegroundWindow,
     SetTimer, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE,
-    WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
+    WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
 /// Le message d'un bouton de souris pris (MouseHook.Message) : wParam = identifiant du raccourci.
 pub const WM_SOURIS: u32 = 0x804E;
+/// Un « Ctrl + clic » fait à la main vient de finir : wParam et lParam = le point de l'écran.
+const WM_CLIC: u32 = 0x804F;
 /// Le réveil du fil : une commande attend dans la file.
 const WM_REVEIL: u32 = WM_APP + 1;
 /// La minuterie de la veille (250 ms, comme $script:OrgTimer).
@@ -52,6 +54,12 @@ const MINUTERIE: usize = 1;
 const RELACHE: usize = 2;
 /// La minuterie qui regarde, vue ouverte, si un logo de classe est arrivé.
 const LOGOS: usize = 3;
+/// La minuterie qui passe au perso suivant après un « Ctrl + clic ».
+const CLIC: usize = 4;
+/// Le temps laissé au jeu pour prendre le clic avant de changer de fenêtre (il regarde la souris une fois par image).
+const DELAI_CLIC_MS: u32 = 60;
+/// Un changement de fenêtre qui traîne plus que ça n'empêche plus de cliquer.
+const ATTENTE_MAX_MS: u32 = 400;
 /// Combien de temps la touche simulée reste appuyée : comme un appui au clavier (un jeu qui regarde le clavier une
 /// fois par image la voit).
 const DUREE_APPUI_MS: u32 = 60;
@@ -310,6 +318,72 @@ pub fn decision_souris(
     (false, None, avale)
 }
 
+/// Un « Ctrl + clic » en cours, vu par l'écoute de la souris.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EtatClic {
+    /// Où le bouton a été appuyé, Ctrl tenu.
+    depart: Option<(i32, i32)>,
+    /// L'appui a été avalé : son relâchement l'est aussi.
+    avale: bool,
+    /// Quand le dernier « Ctrl + clic » a fini (l'heure donnée par Windows, en millisecondes).
+    dernier: Option<u32>,
+}
+
+/// Ce que fait l'écoute d'un message du bouton gauche : (avaler, signaler un « Ctrl + clic » fini). Le clic lui-même
+/// va au jeu, tel quel. Seul est avalé un « Ctrl + clic » fait pendant que la fenêtre change (`en_attente`) : il
+/// retomberait sur le même perso. Un clic fait par un programme, ou un glisser, ne compte pas.
+pub fn decision_clic(
+    message: u32,
+    mods: u32,
+    simule: bool,
+    point: (i32, i32),
+    temps: u32,
+    en_attente: bool,
+    e: &mut EtatClic,
+) -> (bool, bool) {
+    match message {
+        0x0201 => {
+            e.depart = None;
+            e.avale = false;
+            if mods != 2 || simule {
+                return (false, false);
+            }
+            if en_attente && e.dernier.is_some_and(|d| temps.wrapping_sub(d) < ATTENTE_MAX_MS) {
+                e.avale = true;
+                return (true, false);
+            }
+            e.depart = Some(point);
+            (false, false)
+        }
+        0x0202 => {
+            if std::mem::take(&mut e.avale) {
+                return (true, false);
+            }
+            let Some(d) = e.depart.take() else { return (false, false) };
+            if (d.0 - point.0).abs() > 12 || (d.1 - point.1).abs() > 12 {
+                return (false, false);
+            }
+            e.dernier = Some(temps);
+            (false, true)
+        }
+        _ => (false, false),
+    }
+}
+
+/// L'écoute signale les « Ctrl + clic ».
+static CLIC_ECOUTE: AtomicBool = AtomicBool::new(false);
+/// Un « Ctrl + clic » est fini, la fenêtre n'a pas encore changé.
+static CLIC_ATTENTE: AtomicBool = AtomicBool::new(false);
+static CLIC_ETAT: Mutex<EtatClic> = Mutex::new(EtatClic { depart: None, avale: false, dernier: None });
+
+/// Les modificateurs tenus : 1 Alt, 2 Ctrl, 4 Maj, 8 Win.
+fn mods_tenus() -> u32 {
+    u32::from(tenue(0x12))
+        | (u32::from(tenue(0x11)) << 1)
+        | (u32::from(tenue(0x10)) << 2)
+        | (u32::from(tenue(0x5B) || tenue(0x5C)) << 3)
+}
+
 fn tenue(vk: i32) -> bool {
     (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
 }
@@ -317,13 +391,33 @@ fn tenue(vk: i32) -> bool {
 unsafe extern "system" fn crochet_souris(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let m = wp.0 as u32;
+        if (m == 0x0201 || m == 0x0202) && CLIC_ECOUTE.load(Ordering::Relaxed) {
+            let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+            let (avaler, signaler) = decision_clic(
+                m,
+                mods_tenus(),
+                info.flags & 1 != 0,
+                (info.pt.x, info.pt.y),
+                info.time,
+                CLIC_ATTENTE.load(Ordering::Relaxed),
+                &mut verrou(&CLIC_ETAT),
+            );
+            if signaler {
+                CLIC_ATTENTE.store(true, Ordering::Relaxed);
+                let c = SOURIS_CIBLE.load(Ordering::Relaxed);
+                unsafe {
+                    let _ =
+                        PostMessageW(Some(hwnd(c)), WM_CLIC, WPARAM(info.pt.x as usize), LPARAM(info.pt.y as isize));
+                }
+            }
+            if avaler {
+                return LRESULT(1);
+            }
+        }
         if (0x0207..=0x020C).contains(&m) {
             let info = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
             let xb = (info.mouseData >> 16) & 0xFFFF;
-            let mods = u32::from(tenue(0x12))
-                | (u32::from(tenue(0x11)) << 1)
-                | (u32::from(tenue(0x10)) << 2)
-                | (u32::from(tenue(0x5B) || tenue(0x5C)) << 3);
+            let mods = mods_tenus();
             let liens = verrou(&SOURIS_LIENS).clone();
             let (avaler, id, nouvel) = decision_souris(m, xb, mods, &liens, SOURIS_AVALE.load(Ordering::Relaxed));
             SOURIS_AVALE.store(nouvel, Ordering::Relaxed);
@@ -514,6 +608,12 @@ impl Bureau for BureauWin {
         }
     }
 
+    fn souris_clic(&mut self, oui: bool) {
+        *verrou(&CLIC_ETAT) = EtatClic::default();
+        CLIC_ATTENTE.store(false, Ordering::Relaxed);
+        CLIC_ECOUTE.store(oui, Ordering::Relaxed);
+    }
+
     fn envoyer_touche(&mut self, mods: u32, vk: u32) -> bool {
         // (la précédente encore appuyée : relâchée d'abord)
         self.relacher();
@@ -700,6 +800,28 @@ unsafe extern "system" fn proc_messages(h: HWND, m: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER if wp.0 == RELACHE => {
             avec(|e| e.bureau.relacher());
+            LRESULT(0)
+        }
+        WM_CLIC => {
+            let sous = unsafe { WindowFromPoint(POINT { x: wp.0 as i32, y: lp.0 as i32 }) }.0 as isize;
+            avec(|e| {
+                if e.veille.clic_compte(&mut e.bureau, sous) {
+                    unsafe { SetTimer(Some(h), CLIC, DELAI_CLIC_MS, None) };
+                } else {
+                    CLIC_ATTENTE.store(false, Ordering::Relaxed);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == CLIC => {
+            unsafe {
+                let _ = KillTimer(Some(h), CLIC);
+            }
+            avec(|e| {
+                let Etat { veille, bureau, .. } = e;
+                veille.clic_suivant(bureau);
+            });
+            CLIC_ATTENTE.store(false, Ordering::Relaxed);
             LRESULT(0)
         }
         WM_ESSAI => {
@@ -954,6 +1076,26 @@ mod tests {
         assert_eq!(decision_souris(0x020B, 2, 0, &liens, 0), (true, Some(7111), 5));
         assert_eq!(decision_souris(0x0207, 0, 0, &liens, 0), (false, None, 0));
         assert_eq!(decision_souris(0x0200, 0, 0, &liens, 3), (false, None, 3));
+    }
+
+    #[test]
+    fn ctrl_clic() {
+        let mut e = EtatClic::default();
+        // (sans Ctrl, ou fait par un programme : rien)
+        assert_eq!(decision_clic(0x0201, 0, false, (5, 5), 0, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 0, false, (5, 5), 10, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0201, 2, true, (5, 5), 20, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 2, true, (5, 5), 30, false, &mut e), (false, false));
+        // (Ctrl + clic : laissé au jeu, puis signalé au relâchement, même si Ctrl vient d'être lâché)
+        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 100, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 0, false, (7, 5), 150, false, &mut e), (false, true));
+        // (la fenêtre n'a pas encore changé : ce clic-là est avalé en entier)
+        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 180, true, &mut e), (true, false));
+        assert_eq!(decision_clic(0x0202, 2, false, (5, 5), 210, true, &mut e), (true, false));
+        // (un changement qui traîne ne bloque jamais la souris)
+        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 600, true, &mut e), (false, false));
+        // (un glisser n'est pas un clic)
+        assert_eq!(decision_clic(0x0202, 2, false, (90, 5), 700, false, &mut e), (false, false));
     }
 
     #[test]

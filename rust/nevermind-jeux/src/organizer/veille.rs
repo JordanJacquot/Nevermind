@@ -41,6 +41,8 @@ pub trait Bureau {
     fn souris_lier(&mut self, mods: u32, bouton: u32, id: i32);
     fn souris_demarrer(&mut self) -> bool;
     fn souris_arreter(&mut self);
+    /// L'écoute signale-t-elle aussi les « Ctrl + clic » ?
+    fn souris_clic(&mut self, _oui: bool) {}
     /// Appuie sur une touche dans la fenêtre devant (une touche simulée), comme au clavier : modificateurs
     /// (1 Alt, 2 Ctrl, 4 Maj, 8 Win) et code de touche. `false` si Windows l'a refusé.
     fn envoyer_touche(&mut self, mods: u32, vk: u32) -> bool;
@@ -188,7 +190,8 @@ impl Veille {
         self.ids.clear();
         let avant = self.refusees.len();
         b.souris_vider();
-        let mut avec_souris = false;
+        let mut avec_souris = self.config.clic_suivant;
+        b.souris_clic(self.config.clic_suivant);
         for a in actions() {
             let a = a.as_str();
             let id = id_action(a);
@@ -251,6 +254,7 @@ impl Veille {
         for (id, _) in &self.ids {
             b.rendre_touche(*id);
         }
+        b.souris_clic(false);
         b.souris_arreter();
         b.souris_vider();
         self.ids.clear();
@@ -279,6 +283,36 @@ impl Veille {
         }
         let c = self.cible(b, &a);
         self.afficher_perso(b, c.as_ref().map(|p| (p.nom.as_str(), p.hwnd)));
+    }
+
+    /// Un « Ctrl + clic » compte-t-il ? Seulement s'il est tombé sur une fenêtre du jeu, le jeu devant (pas sur la
+    /// barre flottante ni sur une autre appli).
+    pub fn clic_compte(&self, b: &mut dyn Bureau, sous_la_souris: isize) -> bool {
+        if !self.config.clic_suivant || !self.touches_prises {
+            return false;
+        }
+        let fg = b.devant();
+        self.jeu_devant(b, fg) && self.jeu_devant(b, sous_la_souris)
+    }
+
+    /// Le jeu a reçu le « Ctrl + clic » fait à la main : le perso suivant passe devant. Rien n'est envoyé au jeu.
+    pub fn clic_suivant(&mut self, b: &mut dyn Bureau) {
+        let fg = b.devant();
+        if !self.clic_compte(b, fg) {
+            return;
+        }
+        if let Some(c) = self.cible(b, "Next").filter(|c| c.hwnd != fg) {
+            self.afficher_perso(b, Some((c.nom.as_str(), c.hwnd)));
+        }
+    }
+
+    /// L'interrupteur « Ctrl + clic : perso suivant ».
+    pub fn regler_clic(&mut self, b: &mut dyn Bureau, oui: bool) {
+        self.config.clic_suivant = oui;
+        self.enregistrer(b);
+        // (repris à la prochaine passe, avec le nouveau réglage)
+        self.rendre_touches(b);
+        self.vue_redessiner(b);
     }
 
     /// Get-OrgTarget.

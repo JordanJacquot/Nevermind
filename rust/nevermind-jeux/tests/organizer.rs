@@ -528,3 +528,38 @@ fn contre_epreuve() {
     assert!(rejouer(&sc).is_err());
     assert!(rejouer(&j[0]).is_ok());
 }
+
+/// « Ctrl + clic » : après le clic fait à la main, le perso suivant passe devant, et rien d'autre.
+#[test]
+fn ctrl_clic_perso_suivant() {
+    let mut b = Faux { focus_ok: true, souris_ok: true, fg: 10, ..Default::default() };
+    for (i, n) in ["Ana", "Bob", "Cid"].iter().enumerate() {
+        let (p, h) = (100 + i as u32, 10 + i as isize);
+        b.pids.insert(h, p);
+        b.fenetres.push(Fenetre::depuis_titre(&format!("{n} - Cra - 3.8 - Release"), p, h));
+    }
+    let mut v = Veille::nouvelle(Config { on: true, ..Config::default() });
+    v.demarrer(&mut b);
+    // (éteint au départ : rien ne change)
+    assert!(!v.clic_compte(&mut b, 10));
+    v.clic_suivant(&mut b);
+    assert_eq!(b.fg, 10);
+    v.regler_clic(&mut b, true);
+    v.passe(&mut b, false);
+    // (chaque perso à son tour, puis retour au premier)
+    let mut vus = Vec::new();
+    b.ev.clear();
+    for _ in 0..3 {
+        let fg = b.fg;
+        assert!(v.clic_compte(&mut b, fg));
+        v.clic_suivant(&mut b);
+        vus.push(b.fg);
+    }
+    assert_eq!(vus, [11, 12, 10]);
+    assert!(!b.ev.iter().any(|e| e.starts_with("envoyer")), "rien n'est envoyé au jeu");
+    // (un clic sur la barre flottante ou une autre appli ne compte pas)
+    assert!(!v.clic_compte(&mut b, 99));
+    b.fg = 99;
+    v.clic_suivant(&mut b);
+    assert_eq!(b.fg, 99);
+}
