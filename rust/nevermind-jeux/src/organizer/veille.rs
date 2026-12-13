@@ -41,7 +41,7 @@ pub trait Bureau {
     fn souris_lier(&mut self, mods: u32, bouton: u32, id: i32);
     fn souris_demarrer(&mut self) -> bool;
     fn souris_arreter(&mut self);
-    /// L'écoute signale-t-elle aussi les « Ctrl + clic » ?
+    /// L'écoute signale-t-elle aussi les « Alt + clic » ?
     fn souris_clic(&mut self, _oui: bool) {}
     /// Appuie sur une touche dans la fenêtre devant (une touche simulée), comme au clavier : modificateurs
     /// (1 Alt, 2 Ctrl, 4 Maj, 8 Win) et code de touche. `false` si Windows l'a refusé.
@@ -285,7 +285,7 @@ impl Veille {
         self.afficher_perso(b, c.as_ref().map(|p| (p.nom.as_str(), p.hwnd)));
     }
 
-    /// Un « Ctrl + clic » compte-t-il ? Seulement s'il est tombé sur une fenêtre du jeu, le jeu devant (pas sur la
+    /// Un « Alt + clic » compte-t-il ? Seulement s'il est tombé sur une fenêtre du jeu, le jeu devant (pas sur la
     /// barre flottante ni sur une autre appli).
     pub fn clic_compte(&self, b: &mut dyn Bureau, sous_la_souris: isize) -> bool {
         if !self.config.clic_suivant || !self.touches_prises {
@@ -295,7 +295,7 @@ impl Veille {
         self.jeu_devant(b, fg) && self.jeu_devant(b, sous_la_souris)
     }
 
-    /// Le jeu a reçu le « Ctrl + clic » fait à la main : le perso suivant passe devant. Rien n'est envoyé au jeu.
+    /// Le jeu a reçu le « Alt + clic » fait à la main : le perso suivant passe devant. Rien n'est envoyé au jeu.
     pub fn clic_suivant(&mut self, b: &mut dyn Bureau) {
         let fg = b.devant();
         if !self.clic_compte(b, fg) {
@@ -306,7 +306,7 @@ impl Veille {
         }
     }
 
-    /// L'interrupteur « Ctrl + clic : perso suivant ».
+    /// L'interrupteur « Alt + clic : perso suivant ».
     pub fn regler_clic(&mut self, b: &mut dyn Bureau, oui: bool) {
         self.config.clic_suivant = oui;
         self.enregistrer(b);

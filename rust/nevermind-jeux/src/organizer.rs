@@ -88,7 +88,7 @@ pub struct Config {
     pub touches: Vec<(String, String)>,
     /// La touche que chaque touche simulée fait dans le jeu : S1 à S3 (« Sends » dans organizer.json).
     pub envois: Vec<(String, String)>,
-    /// « Ctrl + clic » : le clic se fait dans le jeu, puis le perso suivant passe devant (« ClickNext »).
+    /// « Alt + clic » : le clic se fait dans le jeu, puis le perso suivant passe devant (« ClickNext »).
     pub clic_suivant: bool,
 }
 

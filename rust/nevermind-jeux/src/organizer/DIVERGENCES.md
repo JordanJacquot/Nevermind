@@ -62,11 +62,12 @@ New-OrgKeyRow, New-OrgKeyButton ; WinFocus (Focus, Foreground, Pid, KeepOnTop, N
     flottante ; boutons de souris en pastilles (20 au plus, S1 à S20) créés en deux grandes cases (le bouton de souris,
     puis la touche du jeu). Les logos des classes reviennent comme dans la version PowerShell (DofusDB, gardés dans
     `<données>\organizer\classe-<n>.png`, lus par WIC ; jamais téléchargés pendant un essai).
-13. **Ctrl + clic : perso suivant** (13/12, nouveau, éteint au départ, « ClickNext » dans organizer.json seulement s'il
-    est allumé). Le clic fait à la main en tenant Ctrl va au jeu tel quel ; 60 ms après son relâchement, le perso suivant
+13. **Alt + clic : perso suivant** (13/12, nouveau, éteint au départ, « ClickNext » dans organizer.json seulement s'il
+    est allumé). Le clic fait à la main en tenant Alt va au jeu tel quel ; 60 ms après son relâchement, le perso suivant
     passe devant. Rien n'est envoyé au jeu et aucun clic n'est recopié sur les autres comptes. Un clic fait par un
-    programme, un glisser ou un clic hors du jeu ne compte pas. Un Ctrl + clic fait pendant que la fenêtre change est
-    avalé (400 ms au plus) : il retomberait sur le même perso.
+    programme, un glisser ou un clic hors du jeu ne compte pas. Un Alt + clic fait pendant que la fenêtre change est
+    avalé (400 ms au plus) : il retomberait sur le même perso. Alt plutôt que Ctrl (essai de Jordan, 13/12) : dans une
+    bulle de dialogue, Dofus ignore un clic fait en tenant Ctrl.
 
 ## Signaux
 

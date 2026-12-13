@@ -529,9 +529,9 @@ fn contre_epreuve() {
     assert!(rejouer(&j[0]).is_ok());
 }
 
-/// « Ctrl + clic » : après le clic fait à la main, le perso suivant passe devant, et rien d'autre.
+/// « Alt + clic » : après le clic fait à la main, le perso suivant passe devant, et rien d'autre.
 #[test]
-fn ctrl_clic_perso_suivant() {
+fn alt_clic_perso_suivant() {
     let mut b = Faux { focus_ok: true, souris_ok: true, fg: 10, ..Default::default() };
     for (i, n) in ["Ana", "Bob", "Cid"].iter().enumerate() {
         let (p, h) = (100 + i as u32, 10 + i as isize);

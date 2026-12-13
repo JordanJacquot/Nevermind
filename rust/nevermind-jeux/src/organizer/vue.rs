@@ -21,9 +21,9 @@ pub const RACCOURCIS_NOTE: &str = "Seulement quand Dofus est devant : ailleurs, 
 pub const DEJA_PRISE: &str = "Déjà prise par un autre programme : choisis-en une autre.";
 pub const APPUIE: &str = "Appuie sur une touche...";
 pub const TOUCHE_AIDE: &str = "Clique puis appuie sur la touche ou le bouton de souris voulu (bouton latéral, clic molette). Échap : annuler, Retour arrière : aucune touche";
-pub const CLIC: &str = "Ctrl + clic : perso suivant";
-pub const CLIC_SOUS: &str = "Tu cliques dans le jeu en tenant Ctrl, puis le perso suivant s'affiche";
-pub const CLIC_AIDE: &str = "Pour faire le même clic sur chaque compte, sans bouger la souris : parler à un PNJ, entrer dans un donjon... Les fenêtres doivent avoir la même taille. Un clic sans Ctrl ne change rien.";
+pub const CLIC: &str = "Alt + clic : perso suivant";
+pub const CLIC_SOUS: &str = "Tu cliques dans le jeu en tenant Alt, puis le perso suivant s'affiche";
+pub const CLIC_AIDE: &str = "Pour faire le même clic sur chaque compte, sans bouger la souris : parler à un PNJ, entrer dans un donjon... Les fenêtres doivent avoir la même taille. Un clic sans Alt ne change rien.";
 pub const BARRE_TITRE: &str = "Barre flottante";
 pub const BARRE_NOTE: &str = "Un bouton par perso connecté, par-dessus le jeu.";
 pub const BARRE: &str = "Afficher la barre";
@@ -132,7 +132,7 @@ pub struct Modele {
     pub on: bool,
     pub barre: bool,
     pub toujours: bool,
-    /// « Ctrl + clic : perso suivant ».
+    /// « Alt + clic : perso suivant ».
     pub clic: bool,
     pub lignes: Vec<Ligne>,
     /// Aucune fenêtre du jeu ouverte.

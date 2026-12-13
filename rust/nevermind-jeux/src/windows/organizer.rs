@@ -44,7 +44,7 @@ use windows::core::{BOOL, PCWSTR, w};
 
 /// Le message d'un bouton de souris pris (MouseHook.Message) : wParam = identifiant du raccourci.
 pub const WM_SOURIS: u32 = 0x804E;
-/// Un « Ctrl + clic » fait à la main vient de finir : wParam et lParam = le point de l'écran.
+/// Un « Alt + clic » fait à la main vient de finir : wParam et lParam = le point de l'écran.
 const WM_CLIC: u32 = 0x804F;
 /// Le réveil du fil : une commande attend dans la file.
 const WM_REVEIL: u32 = WM_APP + 1;
@@ -54,7 +54,7 @@ const MINUTERIE: usize = 1;
 const RELACHE: usize = 2;
 /// La minuterie qui regarde, vue ouverte, si un logo de classe est arrivé.
 const LOGOS: usize = 3;
-/// La minuterie qui passe au perso suivant après un « Ctrl + clic ».
+/// La minuterie qui passe au perso suivant après un « Alt + clic ».
 const CLIC: usize = 4;
 /// Le temps laissé au jeu pour prendre le clic avant de changer de fenêtre (il regarde la souris une fois par image).
 const DELAI_CLIC_MS: u32 = 60;
@@ -318,19 +318,19 @@ pub fn decision_souris(
     (false, None, avale)
 }
 
-/// Un « Ctrl + clic » en cours, vu par l'écoute de la souris.
+/// Un « Alt + clic » en cours, vu par l'écoute de la souris.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EtatClic {
-    /// Où le bouton a été appuyé, Ctrl tenu.
+    /// Où le bouton a été appuyé, Alt tenu.
     depart: Option<(i32, i32)>,
     /// L'appui a été avalé : son relâchement l'est aussi.
     avale: bool,
-    /// Quand le dernier « Ctrl + clic » a fini (l'heure donnée par Windows, en millisecondes).
+    /// Quand le dernier « Alt + clic » a fini (l'heure donnée par Windows, en millisecondes).
     dernier: Option<u32>,
 }
 
-/// Ce que fait l'écoute d'un message du bouton gauche : (avaler, signaler un « Ctrl + clic » fini). Le clic lui-même
-/// va au jeu, tel quel. Seul est avalé un « Ctrl + clic » fait pendant que la fenêtre change (`en_attente`) : il
+/// Ce que fait l'écoute d'un message du bouton gauche : (avaler, signaler un « Alt + clic » fini). Le clic lui-même
+/// va au jeu, tel quel. Seul est avalé un « Alt + clic » fait pendant que la fenêtre change (`en_attente`) : il
 /// retomberait sur le même perso. Un clic fait par un programme, ou un glisser, ne compte pas.
 pub fn decision_clic(
     message: u32,
@@ -345,7 +345,7 @@ pub fn decision_clic(
         0x0201 => {
             e.depart = None;
             e.avale = false;
-            if mods != 2 || simule {
+            if mods != 1 || simule {
                 return (false, false);
             }
             if en_attente && e.dernier.is_some_and(|d| temps.wrapping_sub(d) < ATTENTE_MAX_MS) {
@@ -370,9 +370,9 @@ pub fn decision_clic(
     }
 }
 
-/// L'écoute signale les « Ctrl + clic ».
+/// L'écoute signale les « Alt + clic ».
 static CLIC_ECOUTE: AtomicBool = AtomicBool::new(false);
-/// Un « Ctrl + clic » est fini, la fenêtre n'a pas encore changé.
+/// Un « Alt + clic » est fini, la fenêtre n'a pas encore changé.
 static CLIC_ATTENTE: AtomicBool = AtomicBool::new(false);
 static CLIC_ETAT: Mutex<EtatClic> = Mutex::new(EtatClic { depart: None, avale: false, dernier: None });
 
@@ -1079,23 +1079,26 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_clic() {
+    fn alt_clic() {
         let mut e = EtatClic::default();
-        // (sans Ctrl, ou fait par un programme : rien)
+        // (sans Alt, ou fait par un programme : rien)
         assert_eq!(decision_clic(0x0201, 0, false, (5, 5), 0, false, &mut e), (false, false));
         assert_eq!(decision_clic(0x0202, 0, false, (5, 5), 10, false, &mut e), (false, false));
-        assert_eq!(decision_clic(0x0201, 2, true, (5, 5), 20, false, &mut e), (false, false));
-        assert_eq!(decision_clic(0x0202, 2, true, (5, 5), 30, false, &mut e), (false, false));
-        // (Ctrl + clic : laissé au jeu, puis signalé au relâchement, même si Ctrl vient d'être lâché)
-        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 100, false, &mut e), (false, false));
+        // (Ctrl + clic ne compte plus : dans une bulle de dialogue, Dofus ignore le clic quand Ctrl est tenu)
+        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 40, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 2, false, (5, 5), 50, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0201, 1, true, (5, 5), 20, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 1, true, (5, 5), 30, false, &mut e), (false, false));
+        // (Alt + clic : laissé au jeu, puis signalé au relâchement, même si Alt vient d'être lâché)
+        assert_eq!(decision_clic(0x0201, 1, false, (5, 5), 100, false, &mut e), (false, false));
         assert_eq!(decision_clic(0x0202, 0, false, (7, 5), 150, false, &mut e), (false, true));
         // (la fenêtre n'a pas encore changé : ce clic-là est avalé en entier)
-        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 180, true, &mut e), (true, false));
-        assert_eq!(decision_clic(0x0202, 2, false, (5, 5), 210, true, &mut e), (true, false));
+        assert_eq!(decision_clic(0x0201, 1, false, (5, 5), 180, true, &mut e), (true, false));
+        assert_eq!(decision_clic(0x0202, 1, false, (5, 5), 210, true, &mut e), (true, false));
         // (un changement qui traîne ne bloque jamais la souris)
-        assert_eq!(decision_clic(0x0201, 2, false, (5, 5), 600, true, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0201, 1, false, (5, 5), 600, true, &mut e), (false, false));
         // (un glisser n'est pas un clic)
-        assert_eq!(decision_clic(0x0202, 2, false, (90, 5), 700, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 1, false, (90, 5), 700, false, &mut e), (false, false));
     }
 
     #[test]
