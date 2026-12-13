@@ -46,6 +46,8 @@ use windows::core::{BOOL, PCWSTR, w};
 pub const WM_SOURIS: u32 = 0x804E;
 /// Un « Alt + clic » fait à la main vient de finir : wParam et lParam = le point de l'écran.
 const WM_CLIC: u32 = 0x804F;
+/// L'écoute de la souris a quelque chose à noter au journal (un « Alt + clic » avalé ou pas compté).
+const WM_CLIC_NOTE: u32 = 0x8050;
 /// Le réveil du fil : une commande attend dans la file.
 const WM_REVEIL: u32 = WM_APP + 1;
 /// La minuterie de la veille (250 ms, comme $script:OrgTimer).
@@ -56,8 +58,11 @@ const RELACHE: usize = 2;
 const LOGOS: usize = 3;
 /// La minuterie qui passe au perso suivant après un « Alt + clic ».
 const CLIC: usize = 4;
-/// Le temps laissé au jeu pour prendre le clic avant de changer de fenêtre (il regarde la souris une fois par image).
-const DELAI_CLIC_MS: u32 = 60;
+/// La minuterie qui regarde si le perso suivant est vraiment devant (après un « Alt + clic »).
+const CLIC_VERIF: usize = 5;
+/// Le temps laissé au jeu pour prendre le clic avant de changer de fenêtre (il regarde la souris une fois par image :
+/// 35 ms couvrent une image à 30 images par seconde ; 60 ms avant le 13/12, trop lent quand on enchaîne les clics).
+const DELAI_CLIC_MS: u32 = 35;
 /// Un changement de fenêtre qui traîne plus que ça n'empêche plus de cliquer.
 const ATTENTE_MAX_MS: u32 = 400;
 /// Combien de temps la touche simulée reste appuyée : comme un appui au clavier (un jeu qui regarde le clavier une
@@ -321,17 +326,27 @@ pub fn decision_souris(
 /// Un « Alt + clic » en cours, vu par l'écoute de la souris.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EtatClic {
-    /// Où le bouton a été appuyé, Alt tenu.
+    /// Où le bouton a été appuyé (un clic fait à la main, sans Ctrl, Maj ni Win).
     depart: Option<(i32, i32)>,
+    /// Alt était tenu à l'appui.
+    alt: bool,
     /// L'appui a été avalé : son relâchement l'est aussi.
     avale: bool,
     /// Quand le dernier « Alt + clic » a fini (l'heure donnée par Windows, en millisecondes).
     dernier: Option<u32>,
+    /// Ce qui est à noter au journal (un clic avalé ou pas compté).
+    note: Option<String>,
 }
 
+/// Un clic qui bouge plus que ça (en pixels) entre l'appui et le relâchement est un glisser. (13/12 : 12 pixels
+/// était trop peu : en cliquant vite, la souris bouge, le clic allait au jeu sans changer de perso, et ce perso
+/// prenait de l'avance sur les autres.)
+const GLISSER_PX: i32 = 40;
+
 /// Ce que fait l'écoute d'un message du bouton gauche : (avaler, signaler un « Alt + clic » fini). Le clic lui-même
-/// va au jeu, tel quel. Seul est avalé un « Alt + clic » fait pendant que la fenêtre change (`en_attente`) : il
-/// retomberait sur le même perso. Un clic fait par un programme, ou un glisser, ne compte pas.
+/// va au jeu, tel quel. Alt compte s'il est tenu à l'appui OU au relâchement (en allant vite, Alt est souvent appuyé
+/// un poil après le clic, ou lâché un poil avant). Seul est avalé un « Alt + clic » fait pendant que la fenêtre
+/// change (`en_attente`) : il retomberait sur le même perso. Un clic fait par un programme, ou un glisser, ne compte pas.
 pub fn decision_clic(
     message: u32,
     mods: u32,
@@ -344,15 +359,18 @@ pub fn decision_clic(
     match message {
         0x0201 => {
             e.depart = None;
+            e.alt = false;
             e.avale = false;
-            if mods != 1 || simule {
+            if simule || mods & !1 != 0 {
                 return (false, false);
             }
-            if en_attente && e.dernier.is_some_and(|d| temps.wrapping_sub(d) < ATTENTE_MAX_MS) {
+            if mods == 1 && en_attente && e.dernier.is_some_and(|d| temps.wrapping_sub(d) < ATTENTE_MAX_MS) {
                 e.avale = true;
+                e.note = Some("Organizer : Alt + clic bloqué (le perso suivant arrivait encore).".into());
                 return (true, false);
             }
             e.depart = Some(point);
+            e.alt = mods == 1;
             (false, false)
         }
         0x0202 => {
@@ -360,7 +378,12 @@ pub fn decision_clic(
                 return (true, false);
             }
             let Some(d) = e.depart.take() else { return (false, false) };
-            if (d.0 - point.0).abs() > 12 || (d.1 - point.1).abs() > 12 {
+            if !std::mem::take(&mut e.alt) && mods != 1 {
+                return (false, false);
+            }
+            let ecart = (d.0 - point.0).abs().max((d.1 - point.1).abs());
+            if ecart > GLISSER_PX {
+                e.note = Some(format!("Organizer : Alt + clic pas compté (la souris a glissé de {ecart} pixels)."));
                 return (false, false);
             }
             e.dernier = Some(temps);
@@ -374,7 +397,10 @@ pub fn decision_clic(
 static CLIC_ECOUTE: AtomicBool = AtomicBool::new(false);
 /// Un « Alt + clic » est fini, la fenêtre n'a pas encore changé.
 static CLIC_ATTENTE: AtomicBool = AtomicBool::new(false);
-static CLIC_ETAT: Mutex<EtatClic> = Mutex::new(EtatClic { depart: None, avale: false, dernier: None });
+static CLIC_ETAT: Mutex<EtatClic> =
+    Mutex::new(EtatClic { depart: None, alt: false, avale: false, dernier: None, note: None });
+/// Le perso qu'on attend devant après un « Alt + clic », et depuis quand.
+static CLIC_CIBLE: Mutex<Option<(isize, String, std::time::Instant)>> = Mutex::new(None);
 
 /// Les modificateurs tenus : 1 Alt, 2 Ctrl, 4 Maj, 8 Win.
 fn mods_tenus() -> u32 {
@@ -402,6 +428,12 @@ unsafe extern "system" fn crochet_souris(code: i32, wp: WPARAM, lp: LPARAM) -> L
                 CLIC_ATTENTE.load(Ordering::Relaxed),
                 &mut verrou(&CLIC_ETAT),
             );
+            if verrou(&CLIC_ETAT).note.is_some() {
+                let c = SOURIS_CIBLE.load(Ordering::Relaxed);
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd(c)), WM_CLIC_NOTE, WPARAM(0), LPARAM(0));
+                }
+            }
             if signaler {
                 CLIC_ATTENTE.store(true, Ordering::Relaxed);
                 let c = SOURIS_CIBLE.load(Ordering::Relaxed);
@@ -808,6 +840,7 @@ unsafe extern "system" fn proc_messages(h: HWND, m: u32, wp: WPARAM, lp: LPARAM)
                 if e.veille.clic_compte(&mut e.bureau, sous) {
                     unsafe { SetTimer(Some(h), CLIC, DELAI_CLIC_MS, None) };
                 } else {
+                    e.bureau.journal("Organizer : Alt + clic hors d'une fenêtre du jeu : rien.");
                     CLIC_ATTENTE.store(false, Ordering::Relaxed);
                 }
             });
@@ -817,11 +850,56 @@ unsafe extern "system" fn proc_messages(h: HWND, m: u32, wp: WPARAM, lp: LPARAM)
             unsafe {
                 let _ = KillTimer(Some(h), CLIC);
             }
-            avec(|e| {
+            let cible = avec(|e| {
                 let Etat { veille, bureau, .. } = e;
-                veille.clic_suivant(bureau);
-            });
-            CLIC_ATTENTE.store(false, Ordering::Relaxed);
+                veille.clic_suivant(bureau)
+            })
+            .flatten();
+            match cible {
+                // (les clics restent bloqués jusqu'à ce que le perso suivant soit vraiment devant, 400 ms au plus)
+                Some((hw, nom)) => {
+                    *verrou(&CLIC_CIBLE) = Some((hw, nom, std::time::Instant::now()));
+                    unsafe { SetTimer(Some(h), CLIC_VERIF, 10, None) };
+                }
+                None => {
+                    avec(|e| e.bureau.journal("Organizer : Alt + clic sans perso suivant."));
+                    CLIC_ATTENTE.store(false, Ordering::Relaxed);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == CLIC_VERIF => {
+            let devant = unsafe { GetForegroundWindow() }.0 as isize;
+            let fini = match verrou(&CLIC_CIBLE).as_ref() {
+                Some((hw, nom, depuis)) => {
+                    let ms = depuis.elapsed().as_millis();
+                    if *hw == devant {
+                        Some(format!("Organizer : Alt + clic, {nom} devant en {ms} ms."))
+                    } else if ms >= u128::from(ATTENTE_MAX_MS) {
+                        Some(format!("Organizer : Alt + clic, {nom} toujours pas devant après {ms} ms."))
+                    } else {
+                        None
+                    }
+                }
+                None => Some(String::new()),
+            };
+            if let Some(m) = fini {
+                unsafe {
+                    let _ = KillTimer(Some(h), CLIC_VERIF);
+                }
+                *verrou(&CLIC_CIBLE) = None;
+                CLIC_ATTENTE.store(false, Ordering::Relaxed);
+                if !m.is_empty() {
+                    avec(|e| e.bureau.journal(&m));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CLIC_NOTE => {
+            let note = verrou(&CLIC_ETAT).note.take();
+            if let Some(m) = note {
+                avec(|e| e.bureau.journal(&m));
+            }
             LRESULT(0)
         }
         WM_ESSAI => {
@@ -1099,6 +1177,21 @@ mod tests {
         assert_eq!(decision_clic(0x0201, 1, false, (5, 5), 600, true, &mut e), (false, false));
         // (un glisser n'est pas un clic)
         assert_eq!(decision_clic(0x0202, 1, false, (90, 5), 700, false, &mut e), (false, false));
+        assert!(e.note.take().is_some_and(|n| n.contains("85 pixels")));
+        // (13/12, en allant vite : Alt appuyé un poil après l'appui du clic, la souris qui bouge un peu : compté)
+        assert_eq!(decision_clic(0x0201, 0, false, (5, 5), 1000, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 1, false, (35, 30), 1050, false, &mut e), (false, true));
+        // (Ctrl, Maj ou Win en plus d'Alt, AltGr compris : pas un Alt + clic)
+        assert_eq!(decision_clic(0x0201, 3, false, (5, 5), 2000, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 1, false, (5, 5), 2050, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0201, 5, false, (5, 5), 2100, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 5, false, (5, 5), 2150, false, &mut e), (false, false));
+        // (le clic bloqué pendant le changement est noté au journal)
+        assert_eq!(decision_clic(0x0201, 0, false, (5, 5), 2200, false, &mut e), (false, false));
+        assert_eq!(decision_clic(0x0202, 1, false, (5, 5), 2250, false, &mut e), (false, true));
+        assert_eq!(decision_clic(0x0201, 1, false, (5, 5), 2300, true, &mut e), (true, false));
+        assert!(e.note.take().is_some_and(|n| n.contains("bloqué")));
+        assert_eq!(decision_clic(0x0202, 1, false, (5, 5), 2320, true, &mut e), (true, false));
     }
 
     #[test]

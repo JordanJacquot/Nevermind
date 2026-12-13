@@ -542,7 +542,7 @@ fn alt_clic_perso_suivant() {
     v.demarrer(&mut b);
     // (éteint au départ : rien ne change)
     assert!(!v.clic_compte(&mut b, 10));
-    v.clic_suivant(&mut b);
+    assert_eq!(v.clic_suivant(&mut b), None);
     assert_eq!(b.fg, 10);
     v.regler_clic(&mut b, true);
     v.passe(&mut b, false);
@@ -552,7 +552,8 @@ fn alt_clic_perso_suivant() {
     for _ in 0..3 {
         let fg = b.fg;
         assert!(v.clic_compte(&mut b, fg));
-        v.clic_suivant(&mut b);
+        let r = v.clic_suivant(&mut b);
+        assert_eq!(r.map(|x| x.0), Some(b.fg), "rend la fenêtre mise devant");
         vus.push(b.fg);
     }
     assert_eq!(vus, [11, 12, 10]);
@@ -560,6 +561,6 @@ fn alt_clic_perso_suivant() {
     // (un clic sur la barre flottante ou une autre appli ne compte pas)
     assert!(!v.clic_compte(&mut b, 99));
     b.fg = 99;
-    v.clic_suivant(&mut b);
+    assert_eq!(v.clic_suivant(&mut b), None);
     assert_eq!(b.fg, 99);
 }

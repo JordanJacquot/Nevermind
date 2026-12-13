@@ -63,11 +63,15 @@ New-OrgKeyRow, New-OrgKeyButton ; WinFocus (Focus, Foreground, Pid, KeepOnTop, N
     puis la touche du jeu). Les logos des classes reviennent comme dans la version PowerShell (DofusDB, gardés dans
     `<données>\organizer\classe-<n>.png`, lus par WIC ; jamais téléchargés pendant un essai).
 13. **Alt + clic : perso suivant** (13/12, nouveau, éteint au départ, « ClickNext » dans organizer.json seulement s'il
-    est allumé). Le clic fait à la main en tenant Alt va au jeu tel quel ; 60 ms après son relâchement, le perso suivant
+    est allumé). Le clic fait à la main en tenant Alt va au jeu tel quel ; 35 ms après son relâchement, le perso suivant
     passe devant. Rien n'est envoyé au jeu et aucun clic n'est recopié sur les autres comptes. Un clic fait par un
     programme, un glisser ou un clic hors du jeu ne compte pas. Un Alt + clic fait pendant que la fenêtre change est
     avalé (400 ms au plus) : il retomberait sur le même perso. Alt plutôt que Ctrl (essai de Jordan, 13/12) : dans une
     bulle de dialogue, Dofus ignore un clic fait en tenant Ctrl.
+    Plus rapide et plus tolérant (13/12, un compte prenait de l'avance quand Jordan cliquait vite) : Alt compte s'il est
+    tenu à l'appui ou au relâchement, un glisser commence à 40 pixels (12 avant), le perso suivant passe devant 35 ms
+    après le relâchement (60 avant), et les Alt + clic restent bloqués jusqu'à ce qu'il soit vraiment devant (400 ms
+    au plus). Chaque Alt + clic est noté au journal (perso mis devant et en combien de temps, clic bloqué ou pas compté).
 
 ## Signaux
 

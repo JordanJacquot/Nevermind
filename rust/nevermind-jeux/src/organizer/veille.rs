@@ -296,14 +296,14 @@ impl Veille {
     }
 
     /// Le jeu a reçu le « Alt + clic » fait à la main : le perso suivant passe devant. Rien n'est envoyé au jeu.
-    pub fn clic_suivant(&mut self, b: &mut dyn Bureau) {
+    /// Rend la fenêtre et le nom du perso mis devant (`None` : rien n'a changé).
+    pub fn clic_suivant(&mut self, b: &mut dyn Bureau) -> Option<(isize, String)> {
         let fg = b.devant();
         if !self.clic_compte(b, fg) {
-            return;
+            return None;
         }
-        if let Some(c) = self.cible(b, "Next").filter(|c| c.hwnd != fg) {
-            self.afficher_perso(b, Some((c.nom.as_str(), c.hwnd)));
-        }
+        let c = self.cible(b, "Next").filter(|c| c.hwnd != fg)?;
+        self.afficher_perso(b, Some((c.nom.as_str(), c.hwnd))).then(|| (c.hwnd, c.nom.clone()))
     }
 
     /// L'interrupteur « Alt + clic : perso suivant ».
