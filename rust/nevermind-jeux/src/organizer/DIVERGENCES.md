@@ -72,6 +72,10 @@ New-OrgKeyRow, New-OrgKeyButton ; WinFocus (Focus, Foreground, Pid, KeepOnTop, N
     tenu à l'appui ou au relâchement, un glisser commence à 40 pixels (12 avant), le perso suivant passe devant 35 ms
     après le relâchement (60 avant), et les Alt + clic restent bloqués jusqu'à ce qu'il soit vraiment devant (400 ms
     au plus). Chaque Alt + clic est noté au journal (perso mis devant et en combien de temps, clic bloqué ou pas compté).
+    Plus sûr (15/12, journal d'une soirée : 1 363 Alt + clic, 47 doubles clics, une fois Windows qui n'a pas mis le perso
+    suivant devant) : tout clic fait pendant le changement, avec ou sans Alt, est bloqué, et encore 150 ms après l'arrivée
+    du perso suivant ; si Windows ne le met pas devant, il est redemandé toutes les 100 ms (abandon au bout de 1,5 s).
+    Le journal donne l'écart en millisecondes avec le Alt + clic précédent.
 
 ## Signaux
 
