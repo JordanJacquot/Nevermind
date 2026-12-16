@@ -22,8 +22,9 @@
 # -Rust : le zip n'est JAMAIS construit sur ce PC. Le numéro de version est écrit (outils\version-rust.ps1 :
 # rust\nevermind-appli\Cargo.toml et Cargo.lock, $AppVersion de Nevermind.ps1 que prend NevermindAide.exe, le LISEZMOI du
 # zip), commité et envoyé ; GitHub construit alors Nevermind en Rust à partir de ce commit (release.yml, genre rust :
-# cargo build --release --locked, cargo deny, règles Tauri, zip vérifié, attestation), après ses tests (tests.yml : tests
-# PowerShell et Rust, contrat de la suite avec le vrai Mindset, mise à jour depuis 1.15.6 sans rien perdre).
+# cargo build --release --locked, cargo deny, règles Tauri, zip vérifié, attestation, contrat de la suite avec le vrai
+# Mindset, mise à jour depuis 1.15.6 sans rien perdre), en même temps que ses tests (tests.yml : ce qui a changé depuis la
+# dernière version publiée ; la suite complète tourne chaque dimanche).
 # outils\zip-rust-github.ps1 récupère ce zip et vérifie son attestation (ce dépôt, release.yml, ce commit) ;
 # outils\verifier-zip-rust.ps1 revérifie son contenu (fichiers exacts, version.json, fiches de version, pas de
 # construction d'essai, aucun runtime C à part). Ensuite seulement : signature, tag, préversion. Le numéro doit être plus

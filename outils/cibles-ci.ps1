@@ -2,10 +2,13 @@
 # envoi, ce qui doit être retesté. Tout ce qui n'est pas touché ne tourne pas ; dans le doute, une étape tourne.
 #
 #   .\outils\cibles-ci.ps1 -Avant <sha> -Apres <sha>    fichiers changés entre ces deux commits (git diff)
-#   .\outils\cibles-ci.ps1 -Fichiers a,b [-Version]     une liste donnée (essais sur le PC ; -Version : numéro de version changé)
+#   .\outils\cibles-ci.ps1 -Avant <sha> -Apres <sha> -Publication   une publication : -Avant vient de
+#                                                       outils\base-publication.ps1 (tout ce qui a changé depuis la
+#                                                       dernière version publiée ou la dernière suite complète au vert)
+#   .\outils\cibles-ci.ps1 -Fichiers a,b                une liste donnée (essais sur le PC)
 #   .\outils\cibles-ci.ps1 -Complet -Raison '...'       tout
 #
-# Rend un objet (complet, raison, crates, etapes) et, sur GitHub, l'écrit dans $env:GITHUB_OUTPUT :
+# Rend un objet (complet, publication, raison, crates, etapes) et, sur GitHub, l'écrit dans $env:GITHUB_OUTPUT :
 #   complet  true : tout tourne, comme avant (constructions de publication, zip, contrat avec le vrai Mindset...)
 #   crates   les crates Rust à tester (« a b c ») : celles qui ont un fichier changé, celles qui en dépendent (Cargo.toml,
 #            dépendances par chemin), et les liens cachés notés plus bas ; vide : pas de cargo test
@@ -13,13 +16,14 @@
 #
 # Mode complet d'office : Cargo.lock, le Cargo.toml du workspace, rust-toolchain.toml, deny.toml, .github, ce script, un
 # fichier testé seulement en mode complet (construction de publication, zip, contrat), un fichier de rust\ hors des
-# crates, ou le numéro de version de Nevermind (commit de version de outils\publier.ps1) ; et aussi une nouvelle branche,
-# un tag, ou un envoi dont le commit d'avant est introuvable.
+# crates ; et aussi une nouvelle branche ou un envoi dont le commit d'avant est introuvable. Le numéro de version seul
+# (commit de version de outils\publier.ps1) ne compte pas (16/12, demande de Jordan : une publication retestait toute
+# l'appli, 27 minutes) : release.yml construit le zip de ce commit et passe le contrat avec le vrai Mindset dessus.
 param(
     [string]$Avant = '',
     [string]$Apres = '',
     [string[]]$Fichiers = @(),
-    [switch]$Version,
+    [switch]$Publication,
     [switch]$Complet,
     [string]$Raison = ''
 )
@@ -80,6 +84,9 @@ $declencheurs = [ordered]@{
     'Nevermind/fichiers/outils-tiers/*'  = 'PresentMon livré dans le zip'
 }
 
+# --- Les fichiers où outils\version-rust.ps1 écrit le numéro de version
+$fichiersVersion = 'rust/nevermind-appli/Cargo.toml', 'rust/Cargo.lock', 'Nevermind/fichiers/Nevermind.ps1', 'outils/LISEZMOI-rust.txt'
+
 # --- Liens entre crates que les Cargo.toml ne disent pas (relevés dans le code : #[path], build.rs, tests qui lisent des
 # fichiers hors de leur crate). « code » : le code compilé change, ceux qui en dépendent sont retestés aussi ; « lecture » :
 # seuls les tests de ces crates relisent le fichier.
@@ -109,16 +116,18 @@ function Write-Sortie([bool]$Tout, [string]$Pourquoi, [string[]]$Crates, [string
     if ($Tout) { $Etapes = @($table.Keys) + 'pont-dll' }
     $o = [pscustomobject]@{
         complet = $Tout
+        publication = [bool]$Publication
         raison  = $Pourquoi
         crates  = (@($Crates | Where-Object { $_ } | Sort-Object -Unique) -join ' ')
         etapes  = ',' + (@($Etapes | Where-Object { $_ } | Sort-Object -Unique) -join ',') + ','
     }
     if ($env:GITHUB_OUTPUT) {
-        [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "complet=$($o.complet.ToString().ToLower())`ncrates=$($o.crates)`netapes=$($o.etapes)`n")
+        [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "complet=$($o.complet.ToString().ToLower())`npublication=$($o.publication.ToString().ToLower())`ncrates=$($o.crates)`netapes=$($o.etapes)`n")
     }
-    $texte = if ($Tout) { "Mode complet : $Pourquoi" } else {
+    $quoi = if ($Publication) { "Publication, depuis $(if ($Avant) { $Avant.Substring(0, [Math]::Min(7, $Avant.Length)) } else { '?' }). " } else { '' }
+    $texte = $quoi + $(if ($Tout) { "Mode complet : $Pourquoi" } else {
         "Mode ciblé ($Pourquoi). Crates Rust : $(if ($o.crates) { $o.crates } else { 'aucune' }). Étapes PowerShell : $(if ($o.etapes -ne ',,') { $o.etapes.Trim(',') } else { 'aucune' })."
-    }
+    })
     Write-Host $texte
     if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "$texte`n") }
     $o
@@ -143,13 +152,20 @@ if ($Avant) {
         [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
         $Fichiers = @(& git -C $racine -c core.quotepath=false diff --name-only --no-renames $Avant $Apres)
         if ($LASTEXITCODE) { return Write-Sortie $true 'git diff a échoué' @() @() }
-        # Le numéro de version de Nevermind (Nevermind.ps1 ou le Cargo.toml de nevermind-appli) : commit de version
-        $lignes = @(& git -C $racine diff -U0 $Avant $Apres -- 'Nevermind/fichiers/Nevermind.ps1' 'rust/nevermind-appli/Cargo.toml')
-        if ($lignes -match '^[+-](\$AppVersion = |version = )') { $Version = $true }
+        # Un fichier où seul le numéro de version de Nevermind a changé (outils\version-rust.ps1) ne change rien à tester
+        $v = foreach ($c in $Avant, $Apres) { if (((& git -C $racine show "${c}:rust/nevermind-appli/Cargo.toml" 2>$null) -join "`n") -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { '' } }
+        if ($v[0] -and $v[1] -and $v[0] -ne $v[1]) {
+            $Fichiers = @($Fichiers | Where-Object {
+                if ($fichiersVersion -notcontains $_) { return $true }
+                $d = @(& git -C $racine diff -U0 $Avant $Apres -- $_ | Where-Object { $_ -match '^[+-]' -and $_ -notmatch '^(\+\+\+|---) ' })
+                $moins = @($d | Where-Object { $_[0] -eq '-' } | ForEach-Object { $_.Substring(1).Replace($v[0], $v[1]) }) -join "`n"
+                $plus = @($d | Where-Object { $_[0] -eq '+' } | ForEach-Object { $_.Substring(1) }) -join "`n"
+                $moins -cne $plus
+            })
+        }
     } finally { [Console]::OutputEncoding = $avantEnc }
 }
 $Fichiers = @($Fichiers | Where-Object { $_ } | ForEach-Object { ($_ -replace '\\', '/').Trim('"') })
-if ($Version) { return Write-Sortie $true 'numéro de version de Nevermind changé (publication)' @() @() }
 foreach ($f in $Fichiers) {
     foreach ($m in $declencheurs.Keys) { if ($f -like $m) { return Write-Sortie $true "$f ($($declencheurs[$m]))" @() @() } }
 }

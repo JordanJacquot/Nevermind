@@ -3,8 +3,10 @@
 # et n'est accepté que si son attestation GitHub dit qu'il a été construit par ce dépôt, par release.yml, à partir de ce
 # commit (vérifier seulement qu'une attestation existe ne suffit pas). Sinon : erreur, et la publication est annulée
 # avant toute signature. Sans ça, la signature de Jordan couvrirait un fichier qu'on aurait pu remplacer en route.
-# Avant, les tests de GitHub de ce commit (.github\workflows\tests.yml : tests PowerShell et Rust, contrat de la suite avec le vrai
-# Mindset, mise à jour depuis 1.15.6 sans rien perdre, cargo deny...) doivent avoir réussi.
+# Les tests de GitHub de ce commit (.github\workflows\tests.yml) doivent aussi avoir réussi : tout ce qui a changé depuis la
+# dernière version publiée ou la dernière suite complète au vert. Ils tournent en même temps que la construction, qui passe
+# elle-même le contrat avec le vrai Mindset et la mise à jour depuis 1.15.6 sur le zip à publier (16/12 : l'un après
+# l'autre, et toute l'appli retestée, une publication prenait 40 minutes).
 #
 #   .\outils\zip-rust-github.ps1             le chemin du Nevermind.zip vérifié ; si GitHub ne l'a pas encore construit pour
 #                                            ce commit, la construction est lancée (le commit doit déjà être envoyé),
@@ -57,52 +59,15 @@ function Get-VerdictTests($Executions, [scriptblock]$Complet) {
     'vert'
 }
 
-# Les tests d'une exécution ont-ils tourné en entier ? (tests.yml ne fait tourner, à chaque envoi, que ce qui est touché ;
-# le job « Contrat », avec le vrai Mindset, ne tourne qu'en mode complet : réussi = suite complète au vert)
+# Une exécution suffit-elle pour publier ? « Prêt à publier » : ce qui a changé depuis la dernière version publiée est au
+# vert ; « Contrat » : la suite complète est au vert. Sinon, seulement le dernier envoi a été testé.
 $TestsComplets = {
     param([string]$Id)
     $j = (Invoke-Outil gh @('run', 'view', $Id, '--repo', $Depot, '--json', 'jobs')) -join "`n" | ConvertFrom-Json
-    [bool]@($j.jobs | Where-Object { [string]$_.name -eq 'Contrat' -and $_.conclusion -eq 'success' }).Count
+    [bool]@($j.jobs | Where-Object { [string]$_.name -in 'Contrat', 'Prêt à publier' -and $_.conclusion -eq 'success' }).Count
 }
 
-# 1. Les tests de GitHub de ce commit, en entier (60 minutes au plus)
-if (-not $SansTest) {
-    $limite = (Get-Date).AddMinutes(60)
-    $relance = $false
-    while ($true) {
-        $t = @(Get-Executions 'tests.yml')
-        $v = Get-VerdictTests $t $TestsComplets
-        if ($v -eq 'vert') { Write-Host "Tests de GitHub du commit $commit : réussis en entier à la dernière exécution ($($t[0].url))."; break }
-        # (seulement une partie a tourné : la suite complète est lancée sur ce commit, une fois, puis attendue)
-        if ($v -eq 'incomplet' -and -not $Essai) {
-            if ($relance) { throw "Publication annulée : les tests de GitHub du commit $commit n'ont pas tourné en entier : $($t[0].url)" }
-            $branche = ((Invoke-Outil git @('-C', $racine, 'rev-parse', '--abbrev-ref', 'HEAD')) -join '').Trim()
-            if ($branche -eq 'HEAD') { throw 'Publication annulée : aucune branche en cours (HEAD détaché).' }
-            Write-Host "Tests de GitHub du commit $commit : seulement une partie a tourné. Lancement de la suite complète..."
-            $null = Invoke-Outil gh @('workflow', 'run', 'tests.yml', '--repo', $Depot, '--ref', $branche, '-f', 'complet=true')
-            $relance = $true
-            # (le temps que GitHub montre la nouvelle exécution)
-            $vue = (Get-Date).AddMinutes(2)
-            while ((Get-Date) -lt $vue -and @(Get-Executions 'tests.yml').Count -le $t.Count) { Start-Sleep -Seconds 10 }
-            continue
-        }
-        if ($Essai) {
-            $etat = switch ($v) {
-                'en cours' { 'en cours' }
-                'rouge' { "ratés à la dernière exécution ($($t[0].conclusion))" }
-                'incomplet' { 'passés, mais pas en entier (tests ciblés)' }
-                default { 'pas lancés (commit pas envoyé ?)' }
-            }
-            Write-Host "Essai : tests de GitHub du commit $commit $etat. Une vraie publication attendrait qu'ils réussissent." -ForegroundColor Yellow
-            break
-        }
-        if ($v -eq 'rouge') { throw "Publication annulée : la dernière exécution des tests de GitHub du commit $commit a échoué ($($t[0].conclusion)) : $($t[0].url)" }
-        if ((Get-Date) -gt $limite) { throw "Publication annulée : les tests de GitHub du commit $commit n'ont pas fini en 60 minutes." }
-        Start-Sleep -Seconds 15
-    }
-}
-
-# 2. La construction de Nevermind en Rust (release.yml, genre rust) de ce commit
+# 1. La construction de Nevermind en Rust (release.yml, genre rust) de ce commit : lancée tout de suite, pendant les tests
 function Find-Bonne {
     foreach ($r in @(Get-Executions 'release.yml' | Where-Object { $_.conclusion -eq 'success' })) {
         if (Test-Artefact ([string]$r.databaseId)) { return $r }
@@ -121,6 +86,53 @@ if (-not $bonne) {
         Write-Host "Construction de Nevermind en Rust par GitHub (release.yml, genre rust) pour le commit $commit..."
         $null = Invoke-Outil gh @('workflow', 'run', 'release.yml', '--repo', $Depot, '--ref', $branche, '-f', 'genre=rust')
     }
+}
+
+# (la suite complète de la semaine, en rouge : seulement dit, pas bloquant ; une panne de GitHub la rougit aussi)
+if (-not $Essai) {
+    $s = @((Invoke-Outil gh @('run', 'list', '--repo', $Depot, '--workflow', 'tests.yml', '--event', 'schedule', '--limit', '1', '--json', 'conclusion,url')) -join "`n" | ConvertFrom-Json | ForEach-Object { $_ })
+    if ($s.Count -and $s[0].conclusion -eq 'failure') { Write-Host "À savoir : la suite complète de dimanche a échoué ($($s[0].url))." -ForegroundColor Yellow }
+}
+
+# 2. Les tests de GitHub de ce commit (60 minutes au plus)
+if (-not $SansTest) {
+    $limite = (Get-Date).AddMinutes(60)
+    $relance = $false
+    while ($true) {
+        $t = @(Get-Executions 'tests.yml')
+        $v = Get-VerdictTests $t $TestsComplets
+        if ($v -eq 'vert') { Write-Host "Tests de GitHub du commit $commit : réussis à la dernière exécution ($($t[0].url))."; break }
+        # (seulement le dernier envoi a été testé : tout ce qui a changé depuis la dernière version est lancé, une fois)
+        if ($v -eq 'incomplet' -and -not $Essai) {
+            if ($relance) { throw "Publication annulée : les tests de GitHub du commit $commit ne couvrent pas tout ce qui a changé depuis la dernière version : $($t[0].url)" }
+            $branche = ((Invoke-Outil git @('-C', $racine, 'rev-parse', '--abbrev-ref', 'HEAD')) -join '').Trim()
+            if ($branche -eq 'HEAD') { throw 'Publication annulée : aucune branche en cours (HEAD détaché).' }
+            Write-Host "Tests de GitHub du commit $commit : seulement le dernier envoi a été testé. Lancement des tests de tout ce qui a changé depuis la dernière version..."
+            $null = Invoke-Outil gh @('workflow', 'run', 'tests.yml', '--repo', $Depot, '--ref', $branche, '-f', 'publication=true', '-f', 'complet=false')
+            $relance = $true
+            # (le temps que GitHub montre la nouvelle exécution)
+            $vue = (Get-Date).AddMinutes(2)
+            while ((Get-Date) -lt $vue -and @(Get-Executions 'tests.yml').Count -le $t.Count) { Start-Sleep -Seconds 10 }
+            continue
+        }
+        if ($Essai) {
+            $etat = switch ($v) {
+                'en cours' { 'en cours' }
+                'rouge' { "ratés à la dernière exécution ($($t[0].conclusion))" }
+                'incomplet' { 'passés, mais seulement pour le dernier envoi' }
+                default { 'pas lancés (commit pas envoyé ?)' }
+            }
+            Write-Host "Essai : tests de GitHub du commit $commit $etat. Une vraie publication attendrait qu'ils réussissent." -ForegroundColor Yellow
+            break
+        }
+        if ($v -eq 'rouge') { throw "Publication annulée : la dernière exécution des tests de GitHub du commit $commit a échoué ($($t[0].conclusion)) : $($t[0].url)" }
+        if ((Get-Date) -gt $limite) { throw "Publication annulée : les tests de GitHub du commit $commit n'ont pas fini en 60 minutes." }
+        Start-Sleep -Seconds 15
+    }
+}
+
+# 3. La fin de la construction (60 minutes au plus)
+if (-not $bonne) {
     $depuis = Get-Date
     $limite = $depuis.AddMinutes(60)
     $toutFini = $null
@@ -141,7 +153,7 @@ if (-not $bonne) {
     }
 }
 
-# 3. Le zip de cette construction : exactement Nevermind.zip, attesté (ce dépôt, release.yml, ce commit)
+# 4. Le zip de cette construction : exactement Nevermind.zip, attesté (ce dépôt, release.yml, ce commit)
 $dossier = Join-Path ([IO.Path]::GetTempPath()) "nevermind-rust-$PID"
 if (Test-Path -LiteralPath $dossier) { Remove-Item -LiteralPath $dossier -Recurse -Force }
 $null = Invoke-Outil gh @('run', 'download', [string]$bonne.databaseId, '--repo', $Depot, '--name', $Artefact, '--dir', $dossier)

@@ -6,22 +6,36 @@
 # test PowerShell qui lisent ces fichiers. Toujours, car rapides : vérifications du dépôt, changement de nom, règles
 # Tauri, cargo fmt, cargo deny. Mode complet (tout, comme avant : constructions de publication, zip, construction
 # d'essai, contrat avec le vrai Mindset) : Cargo.lock, Cargo.toml du workspace, rust-toolchain.toml, deny.toml, .github,
-# numéro de version (commit de version de outils\publier.ps1), nouvelle branche ou tag, ou lancement à la main
-# (« complet », coché par défaut). outils\zip-rust-github.ps1 n'accepte, avant une publication, que des tests complets.
+# nouvelle branche, chaque dimanche matin, ou lancement à la main (« complet », coché par défaut).
+#
+# Publication (16/12, demande de Jordan : 27 minutes de tests pour un petit changement) : tant que le numéro de version
+# n'est pas publié (pas de tag), on reteste ce qui a changé depuis la dernière version publiée ou la dernière suite
+# complète au vert (outils\base-publication.ps1). Le job « Prêt à publier » le dit à outils\zip-rust-github.ps1 ; le zip
+# et le contrat avec le vrai Mindset sont faits en même temps par release.yml. Un tag ne relance rien.
 name: Tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  schedule:
+    # (dimanche 3 h 17 UTC, la nuit en France)
+    - cron: '17 3 * * 0'
   workflow_dispatch:
     inputs:
       complet:
         description: "Tout retester (constructions de publication, zip, contrat avec le vrai Mindset)"
         type: boolean
         default: true
+      publication:
+        description: "Seulement ce qui a changé depuis la dernière version publiée (outils/zip-rust-github.ps1)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  # (la dernière suite complète au vert : outils/base-publication.ps1)
+  actions: read
 
 jobs:
   cibles:
@@ -32,6 +46,7 @@ jobs:
         shell: pwsh
     outputs:
       complet: ${{ steps.cibles.outputs.complet }}
+      publication: ${{ steps.cibles.outputs.publication }}
       crates: ${{ steps.cibles.outputs.crates }}
       etapes: ${{ steps.cibles.outputs.etapes }}
     steps:
@@ -47,9 +62,15 @@ jobs:
           AVANT: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           APRES: ${{ github.sha }}
           COMPLET_DEMANDE: ${{ inputs.complet }}
+          PUBLICATION_DEMANDEE: ${{ inputs.publication }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:EVENEMENT -eq 'workflow_dispatch') {
+          # (un numéro de version pas encore publié : une publication se prépare)
+          $base = if ($env:EVENEMENT -eq 'push' -or $env:PUBLICATION_DEMANDEE -eq 'true') { & ./outils/base-publication.ps1 -Apres $env:APRES } else { '' }
+          if ($env:EVENEMENT -eq 'schedule') { $null = & ./outils/cibles-ci.ps1 -Complet -Raison 'suite de la semaine' }
+          elseif ($base) { $null = & ./outils/cibles-ci.ps1 -Avant $base -Apres $env:APRES -Publication }
+          elseif ($env:EVENEMENT -eq 'workflow_dispatch') {
             # (lancement à la main : tout, sauf si « complet » est décoché ; alors ce que change le dernier commit)
             if ($env:COMPLET_DEMANDE -ne 'false') { $null = & ./outils/cibles-ci.ps1 -Complet -Raison 'lancement à la main' }
             else { $null = & ./outils/cibles-ci.ps1 -Avant "$($env:APRES)~1" -Apres $env:APRES }
@@ -412,6 +433,16 @@ jobs:
           & $exe.FullName --version
           & $exe.FullName --locked check
           if ($LASTEXITCODE) { exit 1 }
+
+  # Une publication se prépare et tout ce qui a changé depuis la dernière est au vert (outils\zip-rust-github.ps1 cherche
+  # ce job par son nom)
+  publication:
+    name: "Prêt à publier"
+    needs: [cibles, tests, rust]
+    if: ${{ needs.cibles.outputs.publication == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Ce qui a changé depuis la dernière version publiée est au vert."
 
   # Le contrat de la suite (docs\contrat-appli.md du dépôt Mindset) avec le VRAI code de Mindset, épinglé, sur Nevermind en
   # Rust construit par le job « rust » ; puis la mise à jour depuis la version PowerShell publiée (1.15.6), sans rien

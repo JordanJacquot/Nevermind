@@ -28,15 +28,15 @@
 #     de version, aucune construction d'essai, aucun runtime C à part), l'atteste (ce dépôt, ce fichier, ce commit) et le
 #     dépose comme artefact « Nevermind-rust-zip ». outils\publier.ps1 -Rust le récupère et vérifie son attestation
 #     avant de le signer (outils\zip-rust-github.ps1). « construire » prend alors le dossier de ce zip tel quel comme
-#     dossier à signer, sans rien construire en PowerShell.
+#     dossier à signer, sans rien construire en PowerShell. « Contrat » installe ce zip avec le vrai Mindset et fait la
+#     mise à jour depuis 1.15.6 (les mêmes essais que dans tests.yml) : s'il échoue, la construction entière est refusée
+#     par outils\zip-rust-github.ps1.
 #
 # Rien ici n'utilise la clé RSA de la suite : elle ne doit jamais aller sur GitHub.
 name: Release
 
+# (16/12 : plus de construction à chaque tag : celle de la publication est déjà faite, outils\publier.ps1 la lance)
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       genre:
@@ -266,6 +266,72 @@ jobs:
           path: _ci/rust-zip/
           if-no-files-found: error
           retention-days: 30
+
+  # Le zip même qui sera publié : installé par le vrai Mindset, mis à jour depuis 1.15.6 sans rien perdre, désinstallé
+  contrat:
+    name: "Contrat"
+    needs: [genre, nevermind-rust]
+    if: ${{ needs.genre.outputs.genre == 'rust' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: "Récupérer le code"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: "Récupérer le contrat de la suite (dépôt Mindset, commit épinglé : outils\\tester-contrat.ps1)"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: JordanJacquot/Mindset
+          # (le même commit que dans tests.yml : Mindset 2.18.0)
+          ref: cf032708ef430c6f988f0f72b1fcc9bf68c3c598
+          path: _mindset
+          persist-credentials: false
+
+      - name: "Récupérer Nevermind.zip (Rust)"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Nevermind-rust-zip
+          path: _ci/rust-zip
+
+      - name: "Le dossier du zip"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -LiteralPath '_ci\rust-zip\Nevermind.zip' -DestinationPath (Join-Path $env:RUNNER_TEMP 'nevermind-rust')
+
+      - name: "Contrat avec son entrée de demain (outils\\entree-apps-rust.json, type rust : apps.json, version.json, installation signée par une clé de test, verrou, Mindset.exe, -Demarrage, accrochage, taille minimale, afficher.demande, suite.json, WM_CLOSE, quitter.demande, désinstalleur)"
+        run: |
+          & .\_mindset\outils\tester-contrat.ps1 -AppliConstruite (Join-Path $env:RUNNER_TEMP 'nevermind-rust\Nevermind') -EntreeApps .\outils\entree-apps-rust.json
+          # (le code du test, jamais un code hérité d'une commande d'avant)
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          exit 1
+
+      # L'entrée qu'ont les utilisateurs pendant la version d'essai : celle d'aujourd'hui (avec « script »), son type écrit
+      # (le test le demande). Mindset reconnaît le dossier en Rust quand même (contrat-appli, partie 2).
+      - name: "Contrat avec l'entrée d'aujourd'hui (outils\\entree-apps-bascule.json : celle d'apps.json, avec son script PowerShell)"
+        run: |
+          & .\_mindset\outils\tester-contrat.ps1 -AppliConstruite (Join-Path $env:RUNNER_TEMP 'nevermind-rust\Nevermind') -EntreeApps .\outils\entree-apps-bascule.json
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          exit 1
+
+      - name: "Mise à jour depuis 1.15.6 sans rien perdre (outils\\tester-maj-rust.ps1 : parametres.json, ignores.json, fichiers de l'utilisateur, même dossier de données)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'nevermind-1.15.6'
+          gh release download v1.15.6 --repo JordanJacquot/Nevermind --pattern 'Nevermind.zip' --dir $d
+          if ($LASTEXITCODE) { exit 1 }
+          Write-Host "Nevermind.zip de 1.15.6 : SHA-256 $((Get-FileHash -LiteralPath (Join-Path $d 'Nevermind.zip') -Algorithm SHA256).Hash)"
+          & .\outils\tester-maj-rust.ps1 -Ancienne (Join-Path $d 'Nevermind.zip') -Nouvelle (Join-Path $env:RUNNER_TEMP 'nevermind-rust\Nevermind')
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          exit 1
+
+      - name: "Désinstalleur en Rust pour de vrai (outils\\tester-desinstalleur-rust.ps1 : « tout optimiser », puis Désinstaller Nevermind.exe -GarderDonnees, -SupprimerDonnees, les deux options ; tout remis comme avant)"
+        run: |
+          & .\outils\tester-desinstalleur-rust.ps1 -Nouvelle (Join-Path $env:RUNNER_TEMP 'nevermind-rust\Nevermind')
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          exit 1
 
   construire:
     name: "Construire Nevermind"
