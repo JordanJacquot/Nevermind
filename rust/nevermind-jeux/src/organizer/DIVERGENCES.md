@@ -76,6 +76,15 @@ New-OrgKeyRow, New-OrgKeyButton ; WinFocus (Focus, Foreground, Pid, KeepOnTop, N
     suivant devant) : tout clic fait pendant le changement, avec ou sans Alt, est bloqué, et encore 150 ms après l'arrivée
     du perso suivant ; si Windows ne le met pas devant, il est redemandé toutes les 100 ms (abandon au bout de 1,5 s).
     Le journal donne l'écart en millisecondes avec le Alt + clic précédent.
+14. **L'aide « Comte Harebourg »** (16/12, demande de Jordan, éteinte au départ ; « Harebourg » dans organizer.json
+    seulement si elle a servi). Les confusions de ce boss font tourner les sorts autour de la case du lanceur. Jordan
+    met la souris sur la case de son perso (F9) puis sur le monstre (F10), choisit dans un petit panneau la confusion que
+    le jeu affiche, et l'aide montre par-dessus le jeu la case « TAPE ICI ». La case et la confusion sont gardées pour
+    chaque compte (l'aide suit la fenêtre devant), les monstres sont communs. Rien n'est lu dans le jeu (ni mémoire, ni
+    réseau, ni image), rien n'est cliqué : la souris traverse les repères. Les repères se calent sur les cases pour une
+    fenêtre aux proportions de 1920 x 1009 (grille mesurée sur trois captures de Jordan, carte sans zoom) ; « Calé »
+    s'éteint dans le panneau. La confusion est celle que le jeu affiche, pas calculée d'après les points de vie : les
+    guides se contredisent là-dessus. Les angles de 45 degrés (nombre impair de Pi/4) ne sont pas prévus.
 
 ## Signaux
 

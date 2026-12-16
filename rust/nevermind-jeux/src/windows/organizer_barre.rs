@@ -54,6 +54,82 @@ struct Dib {
     h: i32,
 }
 
+/// L'image d'une fenêtre « en couches » (la barre, l'aide « Comte Harebourg »).
+#[derive(Default)]
+pub struct Surface {
+    dib: Option<Dib>,
+}
+
+impl Surface {
+    /// Montre la toile dans la fenêtre, qui prend sa taille ; à la place donnée, sinon là où elle est.
+    pub fn poser(&mut self, h: isize, t: &Toile, place: Option<(i32, i32)>) {
+        unsafe {
+            if self.dib.as_ref().is_none_or(|d| d.l != t.l || d.h != t.h) {
+                self.liberer();
+                let dc = CreateCompatibleDC(None);
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: t.l,
+                        biHeight: -t.h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+                let Ok(bmp) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                    let _ = DeleteDC(dc);
+                    return;
+                };
+                SelectObject(dc, HGDIOBJ(bmp.0));
+                self.dib = Some(Dib { dc, bmp, bits: bits as *mut u32, l: t.l, h: t.h });
+            }
+            let Some(d) = &self.dib else { return };
+            std::ptr::copy_nonoverlapping(t.px.as_ptr(), d.bits, t.px.len());
+            let pos = match place {
+                Some((x, y)) => POINT { x, y },
+                None => {
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(hwnd(h), &mut r);
+                    POINT { x: r.left, y: r.top }
+                }
+            };
+            let taille = SIZE { cx: t.l, cy: t.h };
+            let src = POINT::default();
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                hwnd(h),
+                None,
+                Some(&pos),
+                Some(&taille),
+                Some(d.dc),
+                Some(&src),
+                Default::default(),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+
+    pub fn liberer(&mut self) {
+        if let Some(d) = self.dib.take() {
+            unsafe {
+                // (l'image est rendue avant son contexte, comme la barre l'a toujours fait)
+                let _ = DeleteObject(HGDIOBJ(d.bmp.0));
+                let _ = DeleteDC(d.dc);
+            }
+        }
+    }
+}
+
 pub struct Barre {
     pub theme: Theme,
     h: isize,
@@ -69,7 +145,7 @@ pub struct Barre {
     appui: Option<usize>,
     glisse: Option<(POINT, POINT)>,
     debut: Instant,
-    dib: Option<Dib>,
+    surface: Surface,
     echelle: f32,
     recentrer_apres: bool,
 }
@@ -79,7 +155,7 @@ fn echelle_systeme() -> f64 {
     f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0
 }
 
-fn zone_travail() -> RECT {
+pub fn zone_travail() -> RECT {
     let mut r = RECT::default();
     unsafe {
         let _ = SystemParametersInfoW(
@@ -123,7 +199,7 @@ impl Barre {
             appui: None,
             glisse: None,
             debut: Instant::now(),
-            dib: None,
+            surface: Surface::default(),
             echelle: 1.0,
             recentrer_apres: false,
         }
@@ -413,58 +489,7 @@ impl Barre {
     }
 
     fn poser(&mut self, t: &Toile) {
-        unsafe {
-            if self.dib.as_ref().is_none_or(|d| d.l != t.l || d.h != t.h) {
-                if let Some(d) = self.dib.take() {
-                    let _ = DeleteObject(HGDIOBJ(d.bmp.0));
-                    let _ = DeleteDC(d.dc);
-                }
-                let dc = CreateCompatibleDC(None);
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: t.l,
-                        biHeight: -t.h,
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-                let Ok(bmp) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-                    let _ = DeleteDC(dc);
-                    return;
-                };
-                SelectObject(dc, HGDIOBJ(bmp.0));
-                self.dib = Some(Dib { dc, bmp, bits: bits as *mut u32, l: t.l, h: t.h });
-            }
-            let Some(d) = &self.dib else { return };
-            std::ptr::copy_nonoverlapping(t.px.as_ptr(), d.bits, t.px.len());
-            let mut r = RECT::default();
-            let _ = GetWindowRect(hwnd(self.h), &mut r);
-            let pos = POINT { x: r.left, y: r.top };
-            let taille = SIZE { cx: t.l, cy: t.h };
-            let src = POINT::default();
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let _ = UpdateLayeredWindow(
-                hwnd(self.h),
-                None,
-                Some(&pos),
-                Some(&taille),
-                Some(d.dc),
-                Some(&src),
-                Default::default(),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-        }
+        self.surface.poser(self.h, t, None);
     }
 
     fn infobulles(&mut self) {
@@ -599,11 +624,8 @@ impl Barre {
                 let _ = KillTimer(Some(hwnd(self.h)), ANIMATION);
                 let _ = DestroyWindow(hwnd(self.h));
             }
-            if let Some(d) = self.dib.take() {
-                let _ = DeleteObject(HGDIOBJ(d.bmp.0));
-                let _ = DeleteDC(d.dc);
-            }
         }
+        self.surface.liberer();
         self.h = 0;
         self.infobulle = 0;
     }

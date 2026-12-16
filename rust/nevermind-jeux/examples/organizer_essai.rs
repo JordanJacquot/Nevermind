@@ -453,6 +453,62 @@ mod essai {
             veille.choisir_touche(bureau, "");
             String::new()
         });
+        // L'aide « Comte Harebourg » : des touches impossibles à taper, une souris simulée, les fenêtres de l'essai
+        let aide = e::geste(move |x| {
+            let nevermind_jeux::organizer::fil::essai::Etat { veille, bureau, .. } = x;
+            for (a, k) in [("HP", "F15"), ("HM", "F16")] {
+                veille.config.touches.push((a.into(), format!("Ctrl+Alt+Maj+Win+{k}")));
+            }
+            veille.regler_harebourg(bureau, true);
+            veille.regler_barre(bureau, false, true);
+            format!("{:?}", bureau.cadre(bob))
+        });
+        let _ = writeln!(r, "aide Harebourg allumée, cadre de Bob : {aide}");
+        devant.store(bob, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(800));
+        for (id, dx, dy) in [(7160, 0.5, 0.5), (7161, 0.7, 0.62), (7161, 0.4, 0.75)] {
+            let _ = e::geste(move |x| {
+                if let Some(c) = x.bureau.cadre(bob) {
+                    let p = (c.x + (c.l as f32 * dx) as i32, c.y + (c.h as f32 * dy) as i32);
+                    x.bureau.souris_simulee(p);
+                }
+                String::new()
+            });
+            let _ = e::poster(WM_HOTKEY, id);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let _ = e::geste(|x| {
+            let nevermind_jeux::organizer::fil::essai::Etat { veille, bureau, .. } = x;
+            veille.bouton_harebourg(bureau, nevermind_jeux::organizer::harebourg::Bouton::Horaire(1));
+            String::new()
+        });
+        let _ = std::fs::create_dir_all(sortie.join("6"));
+        let _ = writeln!(r, "captures 6 (aide Harebourg) : {:?}", e::captures(&sortie.join("6")));
+        // (les repères laissent passer la souris ; plus rien devant : les deux fenêtres se cachent)
+        let voir = || {
+            e::geste(|x| {
+                use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, IsWindowVisible};
+                let (a, b) = x.bureau.aide_fenetres();
+                let h = |h: isize| HWND(h as *mut _);
+                unsafe {
+                    format!(
+                        "repères visibles {}, traversés par la souris {}, panneau visible {}",
+                        IsWindowVisible(h(a)).as_bool(),
+                        GetWindowLongPtrW(h(a), GWL_EXSTYLE) & 0x20 != 0,
+                        IsWindowVisible(h(b)).as_bool()
+                    )
+                }
+            })
+        };
+        let _ = writeln!(r, "aide, Bob devant : {}", voir());
+        devant.store(0, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(600));
+        let _ = writeln!(r, "aide, rien devant : {}", voir());
+        let _ = e::geste(|x| {
+            let nevermind_jeux::organizer::fil::essai::Etat { veille, bureau, .. } = x;
+            veille.regler_harebourg(bureau, false);
+            String::new()
+        });
         // Rien devant : raccourcis rendus, barre cachée
         devant.store(0, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(600));

@@ -7,7 +7,7 @@
 //!   (le bouton de souris, puis la touche du jeu).
 
 use super::veille::Veille;
-use super::{MAX_SIMULEES, Perso, couleur, en_ligne, id_classe, initiale, nom_touche, simulee, simulees};
+use super::{MAX_SIMULEES, Perso, couleur, en_ligne, harebourg, id_classe, initiale, nom_touche, simulee, simulees};
 
 pub const TITRE: &str = "Organizer Dofus";
 pub const SOUS_TITRE: &str = "Passe d'un perso à l'autre au clavier, à la souris ou avec la barre flottante.";
@@ -24,6 +24,14 @@ pub const TOUCHE_AIDE: &str = "Clique puis appuie sur la touche ou le bouton de 
 pub const CLIC: &str = "Alt + clic : perso suivant";
 pub const CLIC_SOUS: &str = "Tu cliques dans le jeu en tenant Alt, puis le perso suivant s'affiche";
 pub const CLIC_AIDE: &str = "Pour faire le même clic sur chaque compte, sans bouger la souris : parler à un PNJ, entrer dans un donjon... Les fenêtres doivent avoir la même taille. Un clic sans Alt ne change rien.";
+pub const HAREBOURG_TITRE: &str = "Comte Harebourg";
+pub const HAREBOURG_NOTE: &str =
+    "Ses confusions font tourner tes sorts : l'aide te montre par-dessus le jeu la case où taper.";
+pub const HAREBOURG: &str = "Afficher l'aide en combat";
+pub const HAREBOURG_SOUS: &str = "Tu marques les cases, tu choisis la confusion, et c'est toi qui cliques";
+pub const HAREBOURG_AIDE: &str = "Les fenêtres doivent avoir la même taille. Nevermind ne lit rien dans le jeu : si un perso ou un monstre bouge, marque-le à nouveau.";
+pub const HAREBOURG_PERSO: &str = "Ma case (sous la souris)";
+pub const HAREBOURG_MONSTRE: &str = "Un monstre (sous la souris)";
 pub const BARRE_TITRE: &str = "Barre flottante";
 pub const BARRE_NOTE: &str = "Un bouton par perso connecté, par-dessus le jeu.";
 pub const BARRE: &str = "Afficher la barre";
@@ -134,6 +142,9 @@ pub struct Modele {
     pub toujours: bool,
     /// « Alt + clic : perso suivant ».
     pub clic: bool,
+    /// L'aide « Comte Harebourg », et ses deux touches.
+    pub harebourg: bool,
+    pub touches_harebourg: Vec<LigneTouche>,
     pub lignes: Vec<Ligne>,
     /// Aucune fenêtre du jeu ouverte.
     pub vide: bool,
@@ -228,6 +239,11 @@ pub fn modele(v: &Veille, list: &[Perso], devant: isize) -> Modele {
         barre: v.config.barre,
         toujours: v.config.barre_toujours,
         clic: v.config.clic_suivant,
+        harebourg: v.config.harebourg,
+        touches_harebourg: vec![
+            ligne_touche(v, HAREBOURG_PERSO.into(), harebourg::PERSO),
+            ligne_touche(v, HAREBOURG_MONSTRE.into(), harebourg::MONSTRE),
+        ],
         vide: lignes.is_empty(),
         lignes,
         touches,

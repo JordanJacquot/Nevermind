@@ -8,12 +8,15 @@
 mod barre;
 #[path = "organizer_dessin.rs"]
 pub mod dessin;
+#[path = "organizer_harebourg.rs"]
+mod harebourg;
 #[path = "organizer_logos.rs"]
 pub mod logos;
 #[path = "organizer_vue.rs"]
 mod vue;
 
 use crate::organizer::fil::{Commande, Params, Partage, verrou};
+use crate::organizer::harebourg::{Affichage, Cadre};
 use crate::organizer::veille::{Bureau, Pastille, Veille};
 use crate::organizer::{Config, Fenetre, Perso};
 use dessin::Couleur;
@@ -22,7 +25,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -34,7 +38,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
-    GW_OWNER, GetForegroundWindow, GetMessageW, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+    GW_OWNER, GetClientRect, GetForegroundWindow, GetMessageW, GetWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HHOOK, HWND_MESSAGE, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassExW, SW_RESTORE, SetForegroundWindow,
     SetTimer, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE,
@@ -587,6 +591,10 @@ pub struct BureauWin {
     fil: u32,
     pub messages: isize,
     pub barre: barre::Barre,
+    /// L'aide « Comte Harebourg » par-dessus le jeu.
+    aide: harebourg::Aide,
+    /// Essai : la souris simulée.
+    souris_essai: Option<(i32, i32)>,
     pub vue: Option<vue::FenetreVue>,
     /// La vue est à refaire (avec cette liste) après l'appel en cours de la veille.
     vue_a_refaire: Option<Vec<Perso>>,
@@ -616,6 +624,13 @@ impl BureauWin {
     }
     pub fn barre_cout_images(&mut self, n: u32) -> std::time::Duration {
         self.barre.cout_images(n)
+    }
+    /// Essai : la place simulée de la souris, et les fenêtres de l'aide « Comte Harebourg ».
+    pub fn souris_simulee(&mut self, p: (i32, i32)) {
+        self.souris_essai = Some(p);
+    }
+    pub fn aide_fenetres(&self) -> (isize, isize) {
+        self.aide.fenetres()
     }
     /// Une bulle d'information pour l'écran de Nevermind (Set-Status).
     pub fn partage_statut(&self, m: &str) {
@@ -741,6 +756,32 @@ impl Bureau for BureauWin {
 
     fn barre_devant(&mut self) {
         self.barre.devant();
+    }
+
+    fn souris(&mut self) -> (i32, i32) {
+        self.souris_essai.unwrap_or_else(|| {
+            let p = souris_ecran();
+            (p.x, p.y)
+        })
+    }
+
+    fn cadre(&mut self, h: isize) -> Option<Cadre> {
+        let mut r = RECT::default();
+        let mut p = POINT::default();
+        unsafe {
+            if IsIconic(hwnd(h)).as_bool() {
+                return None;
+            }
+            GetClientRect(hwnd(h), &mut r).ok()?;
+            if !ClientToScreen(hwnd(h), &mut p).as_bool() {
+                return None;
+            }
+        }
+        (r.right > 0 && r.bottom > 0).then_some(Cadre { x: p.x, y: p.y, l: r.right, h: r.bottom })
+    }
+
+    fn harebourg(&mut self, a: Option<Affichage>) {
+        self.aide.montrer(a);
     }
 
     fn vue_redessiner(&mut self, liste: &[Perso]) {
@@ -1052,7 +1093,9 @@ pub fn tourner(p: Params, partage: Arc<Partage>) {
         devant_essai: p.devant_essai.clone(),
         fil: unsafe { GetCurrentThreadId() },
         messages,
-        barre: barre::Barre::nouvelle(t, config.barre_x, config.barre_y),
+        barre: barre::Barre::nouvelle(t.clone(), config.barre_x, config.barre_y),
+        aide: harebourg::Aide::nouvelle(t, config.harebourg_xy),
+        souris_essai: None,
         vue: None,
         vue_a_refaire: None,
         noms: HashMap::new(),
@@ -1135,6 +1178,7 @@ pub fn tourner(p: Params, partage: Arc<Partage>) {
                 v.detruire();
             }
             e.bureau.barre.detruire();
+            e.bureau.aide.detruire();
         }
     });
     souris_arreter();
@@ -1167,6 +1211,7 @@ pub fn essai_captures(dossier: &std::path::Path) -> (bool, bool) {
     *verrou(&ESSAI_DEMANDE) = Some(Box::new(move || {
         let r = avec(|e| {
             let b = e.bureau.barre.capturer(&d.join("barre.bmp"));
+            e.bureau.aide.capturer(&d);
             let v = e.bureau.vue.as_mut().is_some_and(|v| v.capturer(&d.join("vue.bmp")));
             (b, v)
         })

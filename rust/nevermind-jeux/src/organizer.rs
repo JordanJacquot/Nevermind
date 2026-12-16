@@ -8,6 +8,7 @@
 //! (Win32 : fenêtres du jeu, raccourcis, souris, barre flottante, vue).
 
 pub mod fil;
+pub mod harebourg;
 pub mod touches;
 pub mod veille;
 pub mod vue;
@@ -53,6 +54,8 @@ pub fn id_action(a: &str) -> i32 {
     match a {
         "Next" => BASE_TOUCHES,
         "Prev" => BASE_TOUCHES + 1,
+        harebourg::PERSO => BASE_TOUCHES + 60,
+        harebourg::MONSTRE => BASE_TOUCHES + 61,
         _ if simulee(a) => BASE_TOUCHES + 30 + a[1..].parse::<i32>().unwrap_or(0),
         _ => BASE_TOUCHES + 10 + a[1..].parse::<i32>().unwrap_or(0),
     }
@@ -90,6 +93,10 @@ pub struct Config {
     pub envois: Vec<(String, String)>,
     /// « Alt + clic » : le clic se fait dans le jeu, puis le perso suivant passe devant (« ClickNext »).
     pub clic_suivant: bool,
+    /// L'aide « Comte Harebourg » (« Harebourg ») : allumée, repères pas calés sur les cases, place du panneau.
+    pub harebourg: bool,
+    pub harebourg_libre: bool,
+    pub harebourg_xy: Option<(f64, f64)>,
 }
 
 impl Default for Config {
@@ -109,6 +116,9 @@ impl Default for Config {
             touches,
             envois: Vec::new(),
             clic_suivant: false,
+            harebourg: false,
+            harebourg_libre: false,
+            harebourg_xy: None,
         }
     }
 }
@@ -223,6 +233,13 @@ impl Config {
                     mettre(&mut c.envois, &k, v);
                 }
             }
+            if let Some(h) = j.get("Harebourg").filter(|h| h.is_object()) {
+                let b = |k: &str| h.get(k).is_some_and(vrai);
+                c.harebourg = b("On");
+                c.harebourg_libre = b("Free");
+                let n = |k: &str| h.get(k).and_then(Value::as_f64);
+                c.harebourg_xy = n("X").zip(n("Y"));
+            }
             Ok(())
         })();
         (c, r.err())
@@ -250,6 +267,10 @@ impl Config {
         if self.clic_suivant {
             j["ClickNext"] = Value::Bool(true);
         }
+        if self.harebourg || self.harebourg_libre || self.harebourg_xy.is_some() {
+            let (x, y) = (self.harebourg_xy.map(|p| p.0), self.harebourg_xy.map(|p| p.1));
+            j["Harebourg"] = json!({ "On": self.harebourg, "Free": self.harebourg_libre, "X": x, "Y": y });
+        }
         j
     }
 
@@ -267,8 +288,14 @@ impl Config {
         lire_table(&self.classes, nom)
     }
 
-    /// La touche d'une action (`$c.Hotkeys[$a]`), « » si aucune.
+    /// La touche d'une action (`$c.Hotkeys[$a]`), « » si aucune. Celles de l'aide « Comte Harebourg » ont une touche de
+    /// départ, absente du fichier tant qu'elle n'est pas changée.
     pub fn touche(&self, action: &str) -> String {
+        if let Some((_, depart)) = harebourg::TOUCHES.iter().find(|(a, _)| *a == action)
+            && !self.touches.iter().any(|(k, _)| meme_nom(k, action))
+        {
+            return depart.to_string();
+        }
         lire_table(&self.touches, action)
     }
 
@@ -681,6 +708,21 @@ mod tests {
         assert!(!c.clic_suivant && c.vers_json().get("ClickNext").is_none());
         c.clic_suivant = true;
         assert!(Config::depuis(Some(&c.vers_json())).0.clic_suivant);
+    }
+
+    #[test]
+    fn harebourg_enregistre() {
+        // (rien dans le fichier tant que l'aide n'a pas servi ; les touches de départ non plus)
+        let mut c = Config::default();
+        let j = c.vers_json();
+        assert!(j.get("Harebourg").is_none() && j["Hotkeys"].get(harebourg::PERSO).is_none());
+        assert_eq!((c.touche(harebourg::PERSO), c.touche(harebourg::MONSTRE)), ("F9".into(), "F10".into()));
+        c.harebourg = true;
+        c.harebourg_xy = Some((12.0, 34.0));
+        mettre(&mut c.touches, harebourg::PERSO, String::new());
+        let l = Config::depuis(Some(&c.vers_json())).0;
+        assert_eq!(l, c);
+        assert!(l.touche(harebourg::PERSO).is_empty(), "aucune touche, choisie exprès");
     }
 
     #[test]

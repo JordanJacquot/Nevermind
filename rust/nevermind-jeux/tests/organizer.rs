@@ -3,6 +3,7 @@
 //! du jeu qui s'ouvrent et se ferment, fenêtre devant, raccourcis pris ou refusés, barre flottante, gestes de la vue).
 //! Chaque scénario est rejoué contre un faux Windows : les mêmes événements doivent sortir, dans le même ordre.
 
+use nevermind_jeux::organizer::harebourg::{Affichage, Bouton, Cadre};
 use nevermind_jeux::organizer::veille::{Bureau, Pastille, Veille};
 use nevermind_jeux::organizer::{self, Capture, Config, Fenetre, Perso};
 use serde_json::Value;
@@ -156,6 +157,8 @@ fn reglages() {
 
 #[derive(Default)]
 struct Faux {
+    souris: (i32, i32),
+    aide: Option<Affichage>,
     ev: Vec<String>,
     fenetres: Vec<Fenetre>,
     fg: isize,
@@ -167,6 +170,15 @@ struct Faux {
 }
 
 impl Bureau for Faux {
+    fn souris(&mut self) -> (i32, i32) {
+        self.souris
+    }
+    fn cadre(&mut self, _h: isize) -> Option<Cadre> {
+        Some(Cadre { x: 0, y: 23, l: 1920, h: 1009 })
+    }
+    fn harebourg(&mut self, a: Option<Affichage>) {
+        self.aide = a;
+    }
     fn fenetres(&mut self) -> Vec<Fenetre> {
         self.fenetres.clone()
     }
@@ -563,4 +575,56 @@ fn alt_clic_perso_suivant() {
     b.fg = 99;
     assert_eq!(v.clic_suivant(&mut b), None);
     assert_eq!(b.fg, 99);
+}
+
+/// L'aide « Comte Harebourg » : les deux touches marquent la case sous la souris, la confusion et la case sont propres
+/// à chaque compte, les monstres communs ; rien n'est envoyé au jeu, et tout se cache hors du jeu.
+#[test]
+fn aide_harebourg() {
+    let mut b = Faux { focus_ok: true, souris_ok: true, fg: 10, ..Default::default() };
+    for (i, n) in ["Ana", "Bob"].iter().enumerate() {
+        let (p, h) = (100 + i as u32, 10 + i as isize);
+        b.pids.insert(h, p);
+        b.fenetres.push(Fenetre::depuis_titre(&format!("{n} - Cra - 3.8 - Release"), p, h));
+    }
+    let mut v = Veille::nouvelle(Config { on: true, ..Config::default() });
+    v.demarrer(&mut b);
+    // (éteinte au départ : rien n'est montré, les touches ne font rien)
+    v.touche(&mut b, 7160);
+    assert!(b.aide.is_none());
+    v.regler_harebourg(&mut b, true);
+    v.passe(&mut b, false);
+    let cadre = Cadre { x: 0, y: 23, l: 1920, h: 1009 };
+    assert_eq!(b.aide.as_ref().map(|a| a.nom.as_str()), Some("Ana"));
+    // Ana au milieu, le monstre trois cases plus bas à droite, confusion horaire 1 Pi/2
+    b.ev.clear();
+    b.souris = (940, 535);
+    v.touche(&mut b, 7160);
+    b.souris = (940 + 130, 535 + 65);
+    v.touche(&mut b, 7161);
+    v.bouton_harebourg(&mut b, Bouton::Horaire(1));
+    let a = b.aide.clone().unwrap();
+    let t = cadre.point(a.visees[0].taper.unwrap());
+    // (taper trois cases plus haut à droite : le sort tourne de 90 degrés et tombe en bas à droite)
+    assert!((t.0 - (938.0 + 130.4)).abs() < 2.0 && (t.1 - (512.5 - 65.2)).abs() < 2.0, "{t:?}");
+    // Bob : le même monstre, mais sa case et sa confusion à lui
+    b.fg = 11;
+    v.passe(&mut b, false);
+    let a = b.aide.clone().unwrap();
+    assert_eq!((a.nom.as_str(), a.perso, a.quarts, a.visees.len()), ("Bob", None, 0, 1));
+    assert!(!b.ev.iter().any(|e| e.starts_with("envoyer")), "rien n'est envoyé au jeu");
+    // (retour sur Ana : tout est gardé ; hors du jeu : plus rien par-dessus l'écran)
+    b.fg = 10;
+    v.passe(&mut b, false);
+    assert_eq!(b.aide.as_ref().map(|a| a.quarts), Some(1));
+    b.fg = 99;
+    v.passe(&mut b, false);
+    assert!(b.aide.is_none());
+    // (coupée : les touches ne sont plus prises)
+    b.fg = 10;
+    v.regler_harebourg(&mut b, false);
+    v.passe(&mut b, false);
+    b.ev.clear();
+    v.touche(&mut b, 7160);
+    assert!(b.aide.is_none() && b.ev.is_empty());
 }

@@ -41,6 +41,7 @@ enum Zone {
     Barre,
     Toujours,
     Clic,
+    Harebourg,
     Remettre,
     Touche(String),
     Poignee(String),
@@ -374,41 +375,7 @@ impl FenetreVue {
         let mut corps = Vec::new();
         cy = self.entete_carte(&mut corps, cx, cy, cl, v::RACCOURCIS_TITRE, v::RACCOURCIS_NOTE, self.theme.s);
         for k in &m.touches {
-            let (tl, tth) = dessin::mesurer(&k.bouton, &mono(11.5), None);
-            let bw = (tl as f32 + 18.0 * s).max(60.0 * s).min(cl * 0.55);
-            let bh = tth as f32 + 9.0 * s;
-            let ll = cl - bw - 8.0 * s;
-            let fr = self.police(11.0, 400);
-            let hr = if k.refusee { dessin::mesurer(v::DEJA_PRISE, &fr, Some(ll as i32)).1 as f32 } else { 0.0 };
-            let lh = if k.refusee { 19.0 * s + hr } else { 18.0 * s };
-            let rh = bh.max(lh);
-            corps.push(Dessin::Texte(
-                k.libelle.clone(),
-                self.police(12.5, 600),
-                Couleur::hex("#EEEBF7"),
-                cx,
-                cy + (rh - lh) / 2.0,
-                ll,
-                18.0 * s,
-                Mise::Ligne,
-            ));
-            if k.refusee {
-                corps.push(Dessin::Texte(
-                    v::DEJA_PRISE.into(),
-                    fr,
-                    Couleur::hex("#F04438"),
-                    cx,
-                    cy + (rh - lh) / 2.0 + 19.0 * s,
-                    ll,
-                    hr,
-                    Mise::Lignes,
-                ));
-            }
-            let bb = (cx + cl - bw, cy + (rh - bh) / 2.0, bw, bh);
-            corps.push(Dessin::Touche(k.bouton.clone(), bb, k.en_choix, k.vide));
-            infobulles.push((bb, v::TOUCHE_AIDE));
-            self.zones.push((bb, Zone::Touche(k.action.clone())));
-            cy += rh + 8.0 * s;
+            cy = self.rangee_touche(&mut corps, &mut infobulles, (cx, cy, cl), k);
         }
         cy += 4.0 * s;
         let haut_c = cy;
@@ -645,8 +612,25 @@ impl FenetreVue {
                 cy += 30.0 * s;
             }
         }
-        let fin_3 = cy + 15.0 * s;
-        self.carte(&mut t, xc, haut, l3, fin_3 - haut);
+        let fin_s = cy + 15.0 * s;
+        self.carte(&mut t, xc, haut, l3, fin_s - haut);
+        self.peindre(&mut t, corps);
+
+        // ------------------------------------------------ Comte Harebourg, sous les boutons de souris
+        let haut_h = fin_s + ecart;
+        let mut cy = haut_h + 14.0 * s;
+        let mut corps = Vec::new();
+        cy = self.entete_carte(&mut corps, cx, cy, cl, v::HAREBOURG_TITRE, v::HAREBOURG_NOTE, self.theme.s);
+        let haut_i = cy;
+        cy = self.interrupteur(&mut corps, cx, cy, cl, v::HAREBOURG, v::HAREBOURG_SOUS, m.harebourg, Zone::Harebourg);
+        infobulles.push(((cx, haut_i, cl, cy - haut_i - 10.0 * s), v::HAREBOURG_AIDE));
+        if m.harebourg {
+            for k in &m.touches_harebourg {
+                cy = self.rangee_touche(&mut corps, &mut infobulles, (cx, cy, cl), k);
+            }
+        }
+        let fin_3 = cy + 7.0 * s;
+        self.carte(&mut t, xc, haut_h, l3, fin_3 - haut_h);
         self.peindre(&mut t, corps);
 
         // ------------------------------------------------ La note du bas
@@ -712,6 +696,57 @@ impl FenetreVue {
             Mise::Lignes,
         ));
         y + nh as f32 + 14.0 * s
+    }
+
+    /// Une touche à choisir sur sa ligne (son nom à gauche, le bouton à droite) ; rend la hauteur suivante.
+    fn rangee_touche(
+        &mut self,
+        corps: &mut Vec<Dessin>,
+        infobulles: &mut Vec<(Boite, &'static str)>,
+        (cx, cy, cl): (f32, f32, f32),
+        k: &v::LigneTouche,
+    ) -> f32 {
+        let s = self.echelle;
+        let mono = |taille: f32| Police {
+            familles: "Cascadia Code, Consolas",
+            taille: (taille * s).round() as i32,
+            graisse: 700,
+        };
+        let (tl, tth) = dessin::mesurer(&k.bouton, &mono(11.5), None);
+        let bw = (tl as f32 + 18.0 * s).max(60.0 * s).min(cl * 0.55);
+        let bh = tth as f32 + 9.0 * s;
+        let ll = cl - bw - 8.0 * s;
+        let fr = self.police(11.0, 400);
+        let hr = if k.refusee { dessin::mesurer(v::DEJA_PRISE, &fr, Some(ll as i32)).1 as f32 } else { 0.0 };
+        let lh = if k.refusee { 19.0 * s + hr } else { 18.0 * s };
+        let rh = bh.max(lh);
+        corps.push(Dessin::Texte(
+            k.libelle.clone(),
+            self.police(12.5, 600),
+            Couleur::hex("#EEEBF7"),
+            cx,
+            cy + (rh - lh) / 2.0,
+            ll,
+            18.0 * s,
+            Mise::Ligne,
+        ));
+        if k.refusee {
+            corps.push(Dessin::Texte(
+                v::DEJA_PRISE.into(),
+                fr,
+                Couleur::hex("#F04438"),
+                cx,
+                cy + (rh - lh) / 2.0 + 19.0 * s,
+                ll,
+                hr,
+                Mise::Lignes,
+            ));
+        }
+        let bb = (cx + cl - bw, cy + (rh - bh) / 2.0, bw, bh);
+        corps.push(Dessin::Touche(k.bouton.clone(), bb, k.en_choix, k.vide));
+        infobulles.push((bb, v::TOUCHE_AIDE));
+        self.zones.push((bb, Zone::Touche(k.action.clone())));
+        cy + rh + 8.0 * s
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1130,6 +1165,10 @@ fn evenement(e: &mut Etat, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 Zone::Clic => {
                     let c = !veille.config.clic_suivant;
                     veille.regler_clic(bureau, c);
+                }
+                Zone::Harebourg => {
+                    let h = !veille.config.harebourg;
+                    veille.regler_harebourg(bureau, h);
                 }
                 Zone::Remettre => {
                     veille.oublier_position(bureau);

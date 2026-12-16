@@ -6,6 +6,7 @@
 //! Tout ce qui touche Windows passe par le trait [`Bureau`] : le fil de l'Organizer lui donne le vrai Windows
 //! (`windows::organizer`), les tests un faux, et rejouent les scénarios exportés de la version PowerShell.
 
+use super::harebourg::{self, Affichage, Bouton, Cadre, Harebourg};
 use super::{
     Config, Fenetre, Perso, actions, en_ligne, envoi, id_action, meme_nom, nom_touche, simulee, souris, touche_windows,
 };
@@ -53,6 +54,15 @@ pub trait Bureau {
     fn barre_montrer(&mut self);
     fn barre_cacher(&mut self);
     fn barre_devant(&mut self);
+    /// Le point de la souris à l'écran, et la place d'une fenêtre du jeu (sans sa barre de titre).
+    fn souris(&mut self) -> (i32, i32) {
+        (0, 0)
+    }
+    fn cadre(&mut self, _hwnd: isize) -> Option<Cadre> {
+        None
+    }
+    /// L'aide « Comte Harebourg » par-dessus le jeu (`None` : cachée).
+    fn harebourg(&mut self, _a: Option<Affichage>) {}
     /// La vue est à redessiner (Build-OrgPanel).
     fn vue_redessiner(&mut self, liste: &[Perso]);
     fn enregistrer(&mut self, c: &Config);
@@ -71,6 +81,9 @@ pub struct Veille {
     sig: Option<String>,
     hwnds: Vec<isize>,
     pids: Vec<u32>,
+    /// Les persos connectés (fenêtre, programme, nom), relus avec la liste.
+    noms: Vec<(isize, u32, String)>,
+    harebourg: Harebourg,
     pub touches_prises: bool,
     /// Les raccourcis pris : identifiant, action ($script:OrgKeyIds).
     ids: Vec<(i32, String)>,
@@ -132,8 +145,12 @@ impl Veille {
                 .join(";");
             self.hwnds.clear();
             self.pids.clear();
+            self.noms.clear();
             for x in list.iter().filter(|x| x.en_ligne) {
                 self.hwnds.push(x.hwnd);
+                if !x.nom.is_empty() {
+                    self.noms.push((x.hwnd, x.pid, x.nom.clone()));
+                }
                 if x.pid != 0 {
                     self.pids.push(x.pid);
                 }
@@ -165,6 +182,7 @@ impl Veille {
         } else {
             self.rendre_touches(b);
         }
+        self.montrer_harebourg(b);
         let veut = self.config.barre
             && !self.hwnds.is_empty()
             && (en_jeu || self.config.barre_toujours || (self.barre.is_some() && b.survol_barre()));
@@ -192,7 +210,11 @@ impl Veille {
         b.souris_vider();
         let mut avec_souris = self.config.clic_suivant;
         b.souris_clic(self.config.clic_suivant);
-        for a in actions() {
+        let mut l = actions();
+        if self.config.harebourg {
+            l.extend(harebourg::TOUCHES.iter().map(|(a, _)| a.to_string()));
+        }
+        for a in l {
             let a = a.as_str();
             let id = id_action(a);
             let mut texte = self.config.touche(a);
@@ -264,6 +286,10 @@ impl Veille {
     /// Un raccourci pris (touche ou bouton de souris) vient d'être appuyé : le perso visé passe devant.
     pub fn touche(&mut self, b: &mut dyn Bureau, id: i32) {
         let Some(a) = self.ids.iter().find(|x| x.0 == id).map(|x| x.1.clone()) else { return };
+        if a == harebourg::PERSO || a == harebourg::MONSTRE {
+            self.marquer_harebourg(b, a == harebourg::PERSO);
+            return;
+        }
         if simulee(&a) {
             // (une touche simulée : la touche choisie, dans la fenêtre du jeu devant, et rien d'autre)
             let t = self.config.envoi(&a);
@@ -313,6 +339,69 @@ impl Veille {
         // (repris à la prochaine passe, avec le nouveau réglage)
         self.rendre_touches(b);
         self.vue_redessiner(b);
+    }
+
+    // ------------------------------------------------------------------ l'aide « Comte Harebourg »
+
+    /// Le perso dont la fenêtre est devant, et la place de cette fenêtre.
+    fn perso_devant(&self, b: &mut dyn Bureau) -> Option<(String, Cadre)> {
+        let fg = b.devant();
+        let p = b.pid(fg);
+        let (h, _, nom) =
+            self.noms.iter().find(|x| x.0 == fg).or_else(|| self.noms.iter().find(|x| p != 0 && x.1 == p))?;
+        b.cadre(*h).map(|c| (nom.clone(), c))
+    }
+
+    /// Montre ce qu'il faut pour le perso devant, ou cache l'aide.
+    pub fn montrer_harebourg(&mut self, b: &mut dyn Bureau) {
+        let a = if self.active && self.config.harebourg { self.perso_devant(b) } else { None };
+        let a = a.map(|(nom, cadre)| {
+            let touches = harebourg::TOUCHES.map(|(a, _)| nom_touche(&self.config.touche(a)));
+            self.harebourg.affichage(&nom, cadre, self.config.harebourg_libre, touches)
+        });
+        b.harebourg(a);
+    }
+
+    /// La touche « ma case » ou « un monstre » : la case sous la souris est marquée.
+    fn marquer_harebourg(&mut self, b: &mut dyn Bureau, perso: bool) {
+        let Some((nom, cadre)) = self.perso_devant(b) else { return };
+        let (x, y) = b.souris();
+        let Some(c) = cadre.case(x, y, !self.config.harebourg_libre) else { return };
+        if perso {
+            self.harebourg.marquer_perso(&nom, c);
+        } else {
+            self.harebourg.marquer_monstre(c);
+        }
+        self.montrer_harebourg(b);
+    }
+
+    /// Un bouton du panneau de l'aide.
+    pub fn bouton_harebourg(&mut self, b: &mut dyn Bureau, bouton: Bouton) {
+        if bouton == Bouton::Caler {
+            self.config.harebourg_libre = !self.config.harebourg_libre;
+            self.enregistrer(b);
+        } else if let Some((nom, _)) = self.perso_devant(b) {
+            self.harebourg.bouton(&nom, bouton);
+        }
+        self.montrer_harebourg(b);
+    }
+
+    /// L'interrupteur « Comte Harebourg ».
+    pub fn regler_harebourg(&mut self, b: &mut dyn Bureau, oui: bool) {
+        self.config.harebourg = oui;
+        self.harebourg = Harebourg::default();
+        self.refusees.retain(|(a, _)| !harebourg::TOUCHES.iter().any(|(x, _)| x == a));
+        self.enregistrer(b);
+        // (les deux touches : prises ou rendues à la prochaine passe)
+        self.rendre_touches(b);
+        self.montrer_harebourg(b);
+        self.vue_redessiner(b);
+    }
+
+    /// Le panneau glissé à une nouvelle place (en pixels de l'écran).
+    pub fn placer_harebourg(&mut self, b: &mut dyn Bureau, x: f64, y: f64) {
+        self.config.harebourg_xy = Some((x, y));
+        self.enregistrer(b);
     }
 
     /// Get-OrgTarget.
@@ -443,6 +532,7 @@ impl Veille {
     pub fn arreter(&mut self, b: &mut dyn Bureau) {
         self.active = false;
         self.rendre_touches(b);
+        self.montrer_harebourg(b);
         self.cacher_barre(b);
     }
 

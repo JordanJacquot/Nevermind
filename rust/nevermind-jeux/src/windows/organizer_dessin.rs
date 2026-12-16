@@ -202,6 +202,46 @@ impl Toile {
         self.contour_arrondi(cx - r, cy - r, 2.0 * r, 2.0 * r, r, e, p);
     }
 
+    /// Une case du jeu : un losange deux fois plus large que haut, de demi-hauteur `d` (son bord d'épaisseur `e`, ou
+    /// plein sans épaisseur).
+    pub fn losange(&mut self, cx: f32, cy: f32, d: f32, e: Option<f32>, p: &Peinture) {
+        // (la distance au bord : |x|/2 + |y| = d, ramenée en pixels)
+        let k = 2.0 / 5f32.sqrt();
+        self.forme(
+            cx - 2.0 * d,
+            cy - d,
+            4.0 * d,
+            2.0 * d,
+            |px, py| {
+                let dist = ((px - cx).abs() / 2.0 + (py - cy).abs() - d) * k;
+                let dehors = (0.5 - dist).clamp(0.0, 1.0);
+                match e {
+                    Some(e) => (dehors - (0.5 - (dist + e)).clamp(0.0, 1.0)).max(0.0),
+                    None => dehors,
+                }
+            },
+            p,
+        );
+    }
+
+    /// Un trait aux bouts ronds, d'épaisseur `e`.
+    pub fn segment(&mut self, a: (f32, f32), b: (f32, f32), e: f32, p: &Peinture) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = (dx * dx + dy * dy).max(1e-6);
+        self.forme(
+            a.0.min(b.0) - e,
+            a.1.min(b.1) - e,
+            dx.abs() + 2.0 * e,
+            dy.abs() + 2.0 * e,
+            |px, py| {
+                let t = (((px - a.0) * dx + (py - a.1) * dy) / l2).clamp(0.0, 1.0);
+                let (ex, ey) = (px - a.0 - t * dx, py - a.1 - t * dy);
+                (0.5 + e / 2.0 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0)
+            },
+            p,
+        );
+    }
+
     fn forme(&mut self, x: f32, y: f32, l: f32, h: f32, couv: impl Fn(f32, f32) -> f32, p: &Peinture) {
         let boite = (x, y, l, h);
         let (x0, y0) = ((x.floor() as i32 - 1).max(0), (y.floor() as i32 - 1).max(0));
@@ -515,6 +555,23 @@ pub fn liberer() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losange_et_trait() {
+        let rouge = Peinture::Unie(Couleur::hex("#FF0000"));
+        let mut t = Toile::nouvelle(80, 40);
+        t.losange(40.0, 20.0, 18.0, None, &rouge);
+        let a = |t: &Toile, x: i32, y: i32| t.px[(y * 80 + x) as usize] >> 24;
+        // (plein au centre et vers la pointe droite, vide dans le coin)
+        assert_eq!((a(&t, 40, 20), a(&t, 70, 20), a(&t, 8, 6)), (255, 255, 0));
+        let mut t = Toile::nouvelle(80, 40);
+        t.losange(40.0, 20.0, 18.0, Some(2.0), &rouge);
+        assert_eq!(a(&t, 40, 20), 0);
+        assert!(a(&t, 40, 3) > 200);
+        let mut t = Toile::nouvelle(80, 40);
+        t.segment((10.0, 10.0), (70.0, 30.0), 3.0, &rouge);
+        assert_eq!((a(&t, 40, 20), a(&t, 70, 10)), (255, 0));
+    }
 
     #[test]
     fn formes() {
